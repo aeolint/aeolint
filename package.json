@@ -1,0 +1,53 @@
+{
+  "name": "aeolint",
+  "version": "0.1.0",
+  "description": "AEOLint — The all-in-one linter for SEO, AEO (Answer Engine Optimization), and GEO (Generative Engine Optimization). Audit your website for Google, ChatGPT, and Perplexity.",
+  "keywords": [
+    "seo",
+    "aeo",
+    "geo",
+    "answer-engine-optimization",
+    "generative-engine-optimization",
+    "lint",
+    "linter",
+    "llms-txt",
+    "structured-data",
+    "seo-audit",
+    "chatgpt",
+    "perplexity"
+  ],
+  "homepage": "https://github.com/aeolint/aeolint#readme",
+  "bugs": {
+    "url": "https://github.com/aeolint/aeolint/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aeolint/aeolint.git"
+  },
+  "license": "MIT OR Apache-2.0",
+  "bin": {
+    "aeolint": "target/release/aeolint"
+  },
+  "files": [
+    "target/release/aeolint",
+    "README.md"
+  ],
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=16"
+  },
+  "scripts": {
+    "postinstall": "node -e \"try{require('child_process').execSync('cargo build --release --manifest-path crates/aeolint/Cargo.toml',{stdio:'inherit'})}catch(e){console.error('aeolint: cargo not found; install Rust from https://rustup.rs or use the prebuilt binary from the GitHub release.')}\""
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

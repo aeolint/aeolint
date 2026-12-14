@@ -1,0 +1,113 @@
+//! The unified finding type produced by every rule.
+
+use serde::Serialize;
+
+/// Severity of a rule violation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// A violation that clearly breaks search / answer-engine visibility.
+    Error,
+    /// A violation that degrades performance but is not fatal.
+    Warning,
+    /// An advisory note or best-practice suggestion.
+    Info,
+}
+
+impl Severity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info => "info",
+        }
+    }
+}
+
+/// A single rule violation found on the audited page.
+#[derive(Debug, Clone, Serialize)]
+pub struct Finding {
+    /// Stable rule identifier, e.g. `seo/title-length`.
+    pub rule_id: String,
+    /// Human readable rule family, e.g. `seo` or `aeo`.
+    pub rule_family: String,
+    /// Severity of this violation.
+    pub severity: Severity,
+    /// Short description of what is wrong.
+    pub message: String,
+    /// How to fix it.
+    pub suggestion: String,
+    /// Optional code snippet illustrating the fix.
+    pub example: Option<String>,
+    /// Optional pointer to where the problem lives (CSS selector, URL, ...).
+    pub location: Option<String>,
+}
+
+impl Finding {
+    pub fn new(
+        rule_id: impl Into<String>,
+        rule_family: impl Into<String>,
+        severity: Severity,
+        message: impl Into<String>,
+        suggestion: impl Into<String>,
+    ) -> Self {
+        Self {
+            rule_id: rule_id.into(),
+            rule_family: rule_family.into(),
+            severity,
+            message: message.into(),
+            suggestion: suggestion.into(),
+            example: None,
+            location: None,
+        }
+    }
+
+    pub fn with_example(mut self, example: impl Into<String>) -> Self {
+        self.example = Some(example.into());
+        self
+    }
+
+    pub fn with_location(mut self, location: impl Into<String>) -> Self {
+        self.location = Some(location.into());
+        self
+    }
+}
+
+/// Which rule families a preset enables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    /// SEO rules plus the AEO/GEO increment.
+    Recommended,
+    /// Technical SEO only.
+    Seo,
+    /// AEO / GEO increment only (also selected by `--preset geo`).
+    Aeo,
+}
+
+impl Preset {
+    pub fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "recommended" => Ok(Preset::Recommended),
+            "seo" => Ok(Preset::Seo),
+            "aeo" | "geo" => Ok(Preset::Aeo),
+            other => anyhow::bail!("unknown preset `{other}` (expected: recommended, seo, aeo, geo)"),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Preset::Recommended => "recommended",
+            Preset::Seo => "seo",
+            Preset::Aeo => "aeo",
+        }
+    }
+
+    /// Whether the given rule family is enabled under this preset.
+    pub fn includes_family(&self, family: &str) -> bool {
+        match self {
+            Preset::Recommended => true,
+            Preset::Seo => family == "seo",
+            Preset::Aeo => family == "aeo",
+        }
+    }
+}

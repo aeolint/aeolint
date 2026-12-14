@@ -1,0 +1,20 @@
+{
+  "$schema": "https://aeolint.dev/schema/aeolint.config.json",
+  "rules": {
+    "seo": true,
+    "aeo": true
+  },
+  "overrides": {
+    "seo/img-alt-missing": {
+      "severity": "warning"
+    },
+    "aeo/llms-txt-summary-missing": {
+      "enabled": false
+    }
+  },
+  "ignore": [
+    "node_modules/**",
+    "dist/vendor/**"
+  ],
+  "fail_under": 70
+}
