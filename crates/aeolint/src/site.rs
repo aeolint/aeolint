@@ -81,6 +81,14 @@ impl Resources {
         self.robots_txt.as_deref().map(is_robots_body).unwrap_or(false)
     }
 
+    /// Whether llms.txt was fetched **and** actually looks like an llms file.
+    ///
+    /// Same reasoning as `has_robots_content`: a 200 response whose body is
+    /// an HTML error page is not an llms.txt.
+    pub fn has_llms_content(&self) -> bool {
+        self.llms_txt.as_deref().map(is_llms_body).unwrap_or(false)
+    }
+
     /// Whether sitemap.xml was fetched **and** actually looks like a sitemap.
     ///
     /// Same reasoning as `has_robots_content`: a 200 response whose body is
@@ -96,6 +104,14 @@ impl Resources {
 /// must not start with an HTML doctype / `<html>` / `<head>` / `<body>` tag
 /// once leading whitespace and BOMs are removed.
 pub fn is_robots_body(body: &str) -> bool {
+    !looks_like_html(body)
+}
+
+/// Does this body look like an llms.txt rather than an HTML error page?
+///
+/// Same test as the robots and sitemap bodies — the content must not be an
+/// HTML document.
+pub fn is_llms_body(body: &str) -> bool {
     !looks_like_html(body)
 }
 

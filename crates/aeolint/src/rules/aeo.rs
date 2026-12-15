@@ -166,9 +166,13 @@ pub fn run(doc: &Doc, resources: &Resources) -> Vec<Finding> {
 ///   on in that file.
 pub fn ai_crawler_rule(resources: &Resources) -> Vec<Finding> {
     let mut out = Vec::new();
+    // "Present" means the body came back **and** it is not an HTML error
+    // page wearing a 200 status code — the same test the SEO rules use. The
+    // TypeScript engine applies the same test, so both sides agree on what
+    // "there is a robots.txt" means.
     let robots = match &resources.robots_txt {
-        Some(r) => r,
-        None => {
+        Some(r) if resources.has_robots_content() => r,
+        _ => {
             out.push(
                 Finding::new(
                     "aeo/ai-crawlers-robots-missing",
@@ -374,9 +378,12 @@ fn section_blocks(directives: &[(String, String)]) -> bool {
 /// there but is broken — an empty file, or a link without its description.
 pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
     let mut out = Vec::new();
+    // "Present" means the body came back **and** it is not an HTML error
+    // page wearing a 200 status code — the same test the other resources
+    // use. The TypeScript engine applies the same test.
     let llms = match &resources.llms_txt {
-        Some(c) => c,
-        None => {
+        Some(c) if resources.has_llms_content() => c,
+        _ => {
             out.push(
                 Finding::new(
                     "aeo/llms-txt-missing",
