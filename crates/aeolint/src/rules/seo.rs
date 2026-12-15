@@ -31,6 +31,9 @@ pub fn run(
     findings.extend(http_status_rule(page));
     findings.extend(x_robots_tag_rule(doc, page));
     findings.extend(link_canonical_conflict_rule(doc, page));
+    findings.extend(opengraph_image_svg_rule(doc));
+    findings.extend(opengraph_url_mismatch_rule(doc));
+    findings.extend(twitter_card_rule(doc));
     findings
 }
 
@@ -326,6 +329,88 @@ pub fn opengraph_rule(doc: &Doc) -> Vec<Finding> {
         );
     }
     out
+}
+
+/// SEO-16 — an `og:image` that is an SVG renders as nothing.
+///
+/// Facebook, X and Slack do not render SVG images: the card comes out with a
+/// title and no picture. The image has to be a raster one (PNG/JPEG/GIF/WebP).
+///
+/// (Found on x-cmd.com/iconbase, whose icon pages point og:image at the icon
+/// itself — an SVG.)
+pub fn opengraph_image_svg_rule(doc: &Doc) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let image = match doc.meta_first("og:image") {
+        Some(v) if !v.trim().is_empty() => v.trim().to_string(),
+        _ => return out,
+    };
+    let lower = image.to_lowercase();
+    if !(lower.ends_with(".svg") || lower.contains(".svg?") || lower.contains(".svg#")) {
+        return out;
+    }
+    out.push(
+        Finding::new(
+            "seo/opengraph-image-svg",
+            FAMILY,
+            Severity::Warning,
+            "The og:image is an SVG — sharing platforms do not render SVG, so the card has no picture.".to_string(),
+            "Point og:image at a raster image (PNG/JPEG/GIF/WebP).",
+        )
+        .with_example("<meta property=\"og:image\" content=\"https://example.com/og.png\">")
+        .with_location("head > meta[property=\"og:image\"]"),
+    );
+    out
+}
+
+/// SEO-17 — `og:url` and the canonical link must be the same page.
+///
+/// They are read by different consumers (the canonical by search engines, the
+/// og:url by chat apps). When they disagree, the two disagree about which URL
+/// is the page.
+pub fn opengraph_url_mismatch_rule(doc: &Doc) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let og_url = match doc.meta_first("og:url") {
+        Some(v) if !v.trim().is_empty() => v.trim().trim_end_matches('/').to_string(),
+        _ => return out,
+    };
+    let canonical = match doc.canonical() {
+        Some(v) if !v.trim().is_empty() => v.trim().trim_end_matches('/').to_string(),
+        _ => return out,
+    };
+    if og_url == canonical {
+        return out;
+    }
+    out.push(
+        Finding::new(
+            "seo/opengraph-url-mismatch",
+            FAMILY,
+            Severity::Warning,
+            format!("og:url and the canonical link point at different URLs ({} vs {}).", og_url, canonical),
+            "Make them the same URL.",
+        )
+        .with_location("head > meta[property=\"og:url\"]"),
+    );
+    out
+}
+
+/// SEO-18 — `twitter:card` decides whether X/Twitter shows a card at all.
+///
+/// Without it the link is rendered as a bare URL.
+pub fn twitter_card_rule(doc: &Doc) -> Vec<Finding> {
+    if let Some(v) = doc.meta_first("twitter:card") {
+        if !v.trim().is_empty() {
+            return Vec::new();
+        }
+    }
+    vec![Finding::new(
+        "seo/twitter-card-missing",
+        FAMILY,
+        Severity::Warning,
+        "The page has no twitter:card — sharing to X/Twitter renders a bare link.".to_string(),
+        "Add <meta name=\"twitter:card\" content=\"summary_large_image\">.",
+    )
+    .with_example("<meta name=\"twitter:card\" content=\"summary_large_image\">")
+    .with_location("head > meta[name=\"twitter:card\"]")]
 }
 
 // ---------------------------------------------------------------------------
