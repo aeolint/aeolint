@@ -1,7 +1,7 @@
 [package]
 name = "aeolint"
 description = "AEOLint — the all-in-one linter for SEO, AEO (Answer Engine Optimization) and GEO (Generative Engine Optimization). Audit your website for Google, ChatGPT, and Perplexity."
-keywords = ["seo", "aeo", "geo", "lint", "cli", "answer-engine-optimization", "generative-engine-optimization", "llms-txt", "structured-data"]
+keywords = ["seo", "aeo", "geo", "lint", "llms-txt"]
 categories = ["command-line-utilities", "development-tools", "web-programming"]
 readme = "../../README.md"
 version.workspace = true
