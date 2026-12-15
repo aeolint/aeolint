@@ -1,0 +1,134 @@
+//! 两套 SDK 的对账测试。
+//!
+//! 语料只有一份：`aeolint/sdk/fixtures/corpus.json`。TypeScript 引擎也读同一个
+//! 文件。两边对同一个用例跑出**同样的规则 id 集合**，就说明没有漂移。
+//!
+//! 为什么要有这个：我们有两套引擎（Rust CLI 与 TypeScript SDK）。两套实现
+//! 是有意的选择（nameprice 也是 TS 站 + Go CLI 并排），但代价是规则可能各走
+//! 各的。这个测试就是那份代价的对冲 —— 规则 id 与命中与否，两边必须一致。
+//!
+//! 语料不在本仓，跑这个测试需要把兄弟仓 `aeolint/sdk` 一起克隆在同级目录下
+//! （`x repo` 的默认布局就是这样）。找不到语料就跳过，不让 CI 因为布局而红。
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use aeolint::rules;
+use aeolint::site::{Page, Resources, Site, Target};
+use aeolint::{Config, Preset};
+
+/// 语料路径：crates/aeolint → aeolint → aeolint/ → aeolint/sdk/fixtures/
+fn corpus_path() -> Option<PathBuf> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../sdk/fixtures/corpus.json");
+    if p.exists() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Corpus {
+    cases: Vec<Case>,
+}
+
+#[derive(serde::Deserialize)]
+struct Case {
+    id: String,
+    html: String,
+    #[serde(default)]
+    robots: Option<String>,
+    #[serde(default)]
+    sitemap: Option<String>,
+    #[serde(default)]
+    llms: Option<String>,
+    #[serde(default)]
+    expect: Vec<String>,
+}
+
+#[test]
+fn rust_engine_matches_the_shared_corpus() {
+    let Some(path) = corpus_path() else {
+        eprintln!(
+            "跳过：找不到兄弟仓 aeolint/sdk 的 fixture 语料 —— \
+             用 x repo 把 aeolint/sdk 克隆到同级目录再跑这个测试"
+        );
+        return;
+    };
+
+    let raw = std::fs::read_to_string(&path).expect("读语料");
+    let corpus: Corpus = serde_json::from_str(&raw).expect("解析语料");
+    assert!(!corpus.cases.is_empty(), "语料是空的 —— 语料坏了，不是规则坏了");
+
+    let mut failures = Vec::new();
+    for case in &corpus.cases {
+        let site = Site {
+            target: Target::Url("https://example.test/".into()),
+            page: Page {
+                url: "https://example.test/".into(),
+                html: case.html.clone(),
+            },
+            resources: Resources {
+                robots_txt: case.robots.clone(),
+                sitemap_xml: case.sitemap.clone(),
+                llms_txt: case.llms.clone(),
+                llms_full_txt: None,
+            },
+            root: None,
+        };
+
+        let findings = rules::run_all(&site, Preset::Recommended, &Config::default());
+        let got: BTreeSet<String> = findings.iter().map(|f| f.rule_id.clone()).collect();
+        let want: BTreeSet<String> = case.expect.iter().cloned().collect();
+
+        if got != want {
+            let extra: Vec<_> = got.difference(&want).collect();
+            let missing: Vec<_> = want.difference(&got).collect();
+            failures.push(format!("{}\n    多出: {extra:?}\n    缺少: {missing:?}", case.id));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "与 TypeScript 引擎对不上 —— 两套规则漂了 {} 条:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn every_rule_in_the_corpus_is_covered() {
+    let Some(path) = corpus_path() else { return };
+
+    let raw = std::fs::read_to_string(&path).expect("读语料");
+    let corpus: Corpus = serde_json::from_str(&raw).expect("解析语料");
+
+    // 语料里出现过的规则 id
+    let covered: BTreeSet<String> = corpus
+        .cases
+        .iter()
+        .flat_map(|c| c.expect.iter().cloned())
+        .collect();
+
+    // 引擎里存在的规则 id —— 从源码里挑出来：Finding 里的 rule_id 是字面量
+    let src = include_str!("../src/rules/seo.rs").to_string() + &include_str!("../src/rules/aeo.rs").to_string();
+    let mut declared = BTreeSet::new();
+    for line in src.lines() {
+        // 形如  "seo/title-length",  的字面量
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('"') {
+            if let Some(end) = rest.find('"') {
+                let id = &rest[..end];
+                if id.starts_with("seo/") || id.starts_with("aeo/") {
+                    declared.insert(id.to_string());
+                }
+            }
+        }
+    }
+
+    let uncovered: Vec<_> = declared.difference(&covered).collect();
+    assert!(
+        uncovered.is_empty(),
+        "这些规则没有语料覆盖（对账就管不到它们）: {uncovered:?}"
+    );
+}
