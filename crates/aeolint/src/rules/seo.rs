@@ -7,12 +7,18 @@ use scraper::Selector;
 
 use crate::finding::{Finding, Severity};
 use crate::rules::common::{attr_of, display_len, normalize_ws, Doc};
+use crate::site::Page;
 
 /// Rule id prefix for this family.
 pub const FAMILY: &str = "seo";
 
 /// Run every SEO rule against the given document.
-pub fn run(doc: &Doc, robots_present: bool, sitemap_present: bool) -> Vec<Finding> {
+pub fn run(
+    doc: &Doc,
+    page: &Page,
+    robots_present: bool,
+    sitemap_present: bool,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     findings.extend(title_rule(doc));
     findings.extend(description_rule(doc));
@@ -22,6 +28,9 @@ pub fn run(doc: &Doc, robots_present: bool, sitemap_present: bool) -> Vec<Findin
     findings.extend(robots_sitemap_rule(robots_present, sitemap_present));
     findings.extend(img_alt_rule(doc));
     findings.extend(opengraph_rule(doc));
+    findings.extend(http_status_rule(page));
+    findings.extend(x_robots_tag_rule(doc, page));
+    findings.extend(link_canonical_conflict_rule(doc, page));
     findings
 }
 
@@ -226,7 +235,17 @@ pub fn canonical_rule(doc: &Doc) -> Vec<Finding> {
     }
 }
 
-/// SEO-06 — robots.txt and sitemap.xml must be reachable.
+/// SEO-06 — robots.txt and sitemap.xml must be reachable **and look like
+/// what they claim to be**.
+///
+/// "The request came back" is not the same as "the file exists". A server
+/// that answers every path with `200 OK` and an HTML error page would make
+/// a presence-only test report a healthy robots.txt while the crawler sees
+/// an HTML document. So the body is checked too: it must not be an HTML
+/// document.
+///
+/// The rule ids are unchanged — this is a change of what "present" means,
+/// not a new rule.
 pub fn robots_sitemap_rule(robots_present: bool, sitemap_present: bool) -> Vec<Finding> {
     let mut out = Vec::new();
     if !robots_present {
@@ -235,7 +254,7 @@ pub fn robots_sitemap_rule(robots_present: bool, sitemap_present: bool) -> Vec<F
                 "seo/robots-missing",
                 FAMILY,
                 Severity::Warning,
-                "robots.txt could not be fetched.",
+                "robots.txt could not be fetched, or the response was not a robots.txt.",
                 "Publish a robots.txt at the site root so crawlers know what to fetch.",
             )
             .with_example("User-agent: *\nAllow: /\n\nSitemap: https://example.com/sitemap.xml")
@@ -248,7 +267,7 @@ pub fn robots_sitemap_rule(robots_present: bool, sitemap_present: bool) -> Vec<F
                 "seo/sitemap-missing",
                 FAMILY,
                 Severity::Warning,
-                "sitemap.xml could not be fetched.",
+                "sitemap.xml could not be fetched, or the response was not a sitemap.",
                 "Publish a sitemap.xml listing the important pages of the site.",
             )
             .with_example(
@@ -307,4 +326,219 @@ pub fn opengraph_rule(doc: &Doc) -> Vec<Finding> {
         );
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// SEO-09..11 — the response, not just the body
+// ---------------------------------------------------------------------------
+
+/// SEO-09 — the final response status must be 2xx.
+///
+/// Auditing a 404 page is auditing the error page, not the site. A non-2xx
+/// final status means the page a crawler got is not the page you meant to
+/// publish, so every other finding on it is about the wrong document.
+///
+/// A status of `0` means "unknown" — a local build, or a fetch that never
+/// happened. It is not a failure, so nothing is reported.
+pub fn http_status_rule(page: &Page) -> Vec<Finding> {
+    let mut out = Vec::new();
+    if page.status != 0 && !(200..300).contains(&page.status) {
+        out.push(
+            Finding::new(
+                "seo/http-status",
+                FAMILY,
+                Severity::Error,
+                format!(
+                    "The page was served with HTTP {} — the findings below describe an error page, not the intended content.",
+                    page.status
+                ),
+                "Fix the URL or the response so the audited page returns 2xx.",
+            )
+            .with_location(format!("HTTP {}", page.status)),
+        );
+    }
+    out
+}
+
+/// SEO-10 — `X-Robots-Tag` in the response headers.
+///
+/// The header is the server-side twin of `<meta name="robots">`. When it
+/// says `noindex` the page will not be indexed even though its HTML may
+/// look perfectly indexable — so the finding points out that contradiction
+/// rather than calling it an error: `noindex` is often deliberate.
+pub fn x_robots_tag_rule(doc: &Doc, page: &Page) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let Some(raw) = page.header("x-robots-tag") else {
+        return out;
+    };
+    let directives = raw.to_ascii_lowercase();
+    let mut blocked = Vec::new();
+    if directives.contains("noindex") {
+        blocked.push("noindex");
+    }
+    if directives.contains("nofollow") {
+        blocked.push("nofollow");
+    }
+    if blocked.is_empty() {
+        return out;
+    }
+
+    // Does the page itself claim to be indexable?
+    let meta_robots = doc.meta_first("robots").unwrap_or_default().to_ascii_lowercase();
+    let body_says_noindex = meta_robots.contains("noindex");
+    let contradiction = blocked.contains(&"noindex") && !body_says_noindex;
+
+    let detail = if contradiction {
+        " The page's own markup does not say noindex, so the header contradicts it."
+    } else if body_says_noindex {
+        " The page's <meta name=\"robots\"> agrees."
+    } else {
+        ""
+    };
+
+    out.push(
+        Finding::new(
+            "seo/x-robots-tag",
+            FAMILY,
+            Severity::Info,
+            format!(
+                "The response header `X-Robots-Tag: {}` keeps this page out of the index.{detail}",
+                raw.trim()
+            ),
+            "If the page should be indexed, remove the `noindex` directive from the `X-Robots-Tag` header.",
+        )
+        .with_location("X-Robots-Tag"),
+    );
+    out
+}
+
+/// SEO-11 — the `Link: rel=canonical` header must agree with the page.
+///
+/// A server may send the canonical URL in a header as well as in the HTML.
+/// When the two disagree, crawlers that read the header and crawlers that
+/// read the markup end up with two different answers about which URL is the
+/// real one — and the site splits its own signals.
+pub fn link_canonical_conflict_rule(doc: &Doc, page: &Page) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let Some(header_canonical) = header_canonical(page) else {
+        return out;
+    };
+    let Some(page_canonical) = doc.canonical() else {
+        // Only one source of truth — no conflict.
+        return out;
+    };
+
+    let header_url = normalize_canonical(&header_canonical);
+    let page_url = normalize_canonical(&page_canonical);
+    if header_url == page_url {
+        return out;
+    }
+
+    out.push(
+        Finding::new(
+            "seo/link-canonical-conflict",
+            FAMILY,
+            Severity::Error,
+            format!(
+                "The `Link: rel=canonical` header points at {header_url} but the page's <link rel=\"canonical\"> points at {page_url}."
+            ),
+            "Make the `Link` header and the `<link rel=\"canonical\">` element name the same URL.",
+        )
+        .with_location("Link: rel=canonical"),
+    );
+    out
+}
+
+/// The canonical URL carried by the `Link` response header, if any.
+///
+/// A `Link` header may carry several relations, comma-separated:
+/// `Link: <https://a.example/>; rel="canonical", <https://b.example/>; rel="preload"`.
+/// Only the `canonical` relation counts.
+pub fn header_canonical(page: &Page) -> Option<String> {
+    let raw = page.header("link")?;
+    for part in split_link_header(raw) {
+        let (target, params) = match part.split_once(';') {
+            Some((t, p)) => (t.trim(), p),
+            None => (part.trim(), ""),
+        };
+        let target = target.trim().trim_start_matches('<').trim_end_matches('>').trim();
+        if target.is_empty() {
+            continue;
+        }
+        if params_has_rel(params, "canonical") {
+            return Some(target.to_string());
+        }
+    }
+    None
+}
+
+/// Split a `Link` header into its link-values.
+///
+/// Commas inside `<...>` (the target URI) do not separate link-values, so
+/// the split has to respect the angle brackets.
+pub fn split_link_header(raw: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_angle = false;
+    let mut in_quotes = false;
+    for ch in raw.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            '<' if !in_quotes => {
+                in_angle = true;
+                current.push(ch);
+            }
+            '>' if !in_quotes => {
+                in_angle = false;
+                current.push(ch);
+            }
+            ',' if !in_angle && !in_quotes => {
+                parts.push(current.clone());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+/// Does the parameter list of a link-value carry `rel="canonical"`?
+fn params_has_rel(params: &str, wanted: &str) -> bool {
+    for param in params.split(';') {
+        let param = param.trim();
+        let Some((key, value)) = param.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("rel") {
+            continue;
+        }
+        let value = value.trim().trim_matches('"');
+        for rel in value.split_whitespace() {
+            if rel.eq_ignore_ascii_case(wanted) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Normalize a canonical URL so two spellings of the same URL compare equal.
+///
+/// Only the trailing slash is normalized: `https://example.com/page` and
+/// `https://example.com/page/` are the same page to a crawler, but a
+/// relative vs. absolute URL is a genuine difference the header rule
+/// reports on its own.
+fn normalize_canonical(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.len() > 1 {
+        trimmed.trim_end_matches('/').to_string()
+    } else {
+        trimmed.to_string()
+    }
 }

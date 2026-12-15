@@ -85,7 +85,12 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub fn from_str(s: &str) -> anyhow::Result<Self> {
+    /// Parse a preset name.
+    ///
+    /// Deliberately not called `from_str`: this is not the
+    /// `std::str::FromStr` trait, and implementing that trait would pull
+    /// the `FromStr` bound into every call site for no gain.
+    pub fn parse(s: &str) -> anyhow::Result<Self> {
         match s.to_ascii_lowercase().as_str() {
             "recommended" => Ok(Preset::Recommended),
             "seo" => Ok(Preset::Seo),

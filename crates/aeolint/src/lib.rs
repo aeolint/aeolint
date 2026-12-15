@@ -30,5 +30,6 @@ pub fn audit(target: Target, preset: Preset, config: &Config) -> anyhow::Result<
         Target::Url(u) => u.clone(),
         Target::Path(p) => p.display().to_string(),
     };
-    Ok(JsonReport::new(target_label, preset.as_str(), &score, findings))
+    let response = report::response_info(&site.page);
+    Ok(JsonReport::new(target_label, preset.as_str(), &score, response, findings))
 }

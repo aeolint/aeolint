@@ -73,7 +73,7 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Check { target, preset, json, config, fail_under } => {
-            let preset = Preset::from_str(&preset)?;
+            let preset = Preset::parse(&preset)?;
 
             // Determine where to search for a config file.
             let search_start = match &target {

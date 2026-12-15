@@ -1,9 +1,11 @@
 //! Report rendering: a human-readable terminal report and a JSON report.
 
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use crate::finding::{Finding, Severity};
 use crate::score::Score;
+use crate::site::Page;
 
 /// The machine-readable audit report (`--json`).
 #[derive(Debug, Clone, Serialize)]
@@ -20,8 +22,24 @@ pub struct JsonReport {
     pub grade: &'static str,
     /// Counts by severity.
     pub summary: Summary,
+    /// The response the audit was run against.
+    pub response: ResponseInfo,
     /// All findings.
     pub findings: Vec<Finding>,
+}
+
+/// What the server said before the body was even read.
+///
+/// The header rules (`seo/http-status`, `seo/x-robots-tag`,
+/// `seo/link-canonical-conflict`) are decided from these, so the report
+/// carries them too — a reader of the JSON should not have to re-fetch the
+/// page to know why those findings fired.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResponseInfo {
+    /// The final HTTP status code (after redirects). `0` when unknown.
+    pub status: u16,
+    /// The response headers, with lowercase names.
+    pub headers: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -33,7 +51,13 @@ pub struct Summary {
 }
 
 impl JsonReport {
-    pub fn new(target: String, preset: &str, score: &Score, findings: Vec<Finding>) -> Self {
+    pub fn new(
+        target: String,
+        preset: &str,
+        score: &Score,
+        response: ResponseInfo,
+        findings: Vec<Finding>,
+    ) -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
             target,
@@ -46,8 +70,21 @@ impl JsonReport {
                 infos: score.infos,
                 total: findings.len(),
             },
+            response,
             findings,
         }
+    }
+}
+
+/// Build the response block of the report from the audited page.
+pub fn response_info(page: &Page) -> ResponseInfo {
+    ResponseInfo {
+        status: page.status,
+        headers: page
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     }
 }
 
@@ -57,9 +94,13 @@ pub fn render_terminal(report: &JsonReport) -> String {
 
     out.push_str("AEOLint — The all-in-one linter for SEO, AEO, and GEO\n");
     out.push_str(&format!(
-        "Target: {}\nPreset: {}\n\n",
+        "Target: {}\nPreset: {}\n",
         report.target, report.preset
     ));
+    if report.response.status != 0 {
+        out.push_str(&format!("HTTP status: {}\n", report.response.status));
+    }
+    out.push('\n');
 
     // Score line.
     let bar_width = 30usize;

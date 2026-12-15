@@ -3,14 +3,18 @@
 //! 语料只有一份：`aeolint/sdk/fixtures/corpus.json`。TypeScript 引擎也读同一个
 //! 文件。两边对同一个用例跑出**同样的规则 id 集合**，就说明没有漂移。
 //!
+//! 用例如果带了 `severities`，两边还要跑出**同样的严重级别** —— 规则 id 相同
+//! 但级别不同（比如一边把 llms.txt 缺失降成了 info，另一边还留在 warning），
+//! 也是漂移。
+//!
 //! 为什么要有这个：我们有两套引擎（Rust CLI 与 TypeScript SDK）。两套实现
 //! 是有意的选择（nameprice 也是 TS 站 + Go CLI 并排），但代价是规则可能各走
-//! 各的。这个测试就是那份代价的对冲 —— 规则 id 与命中与否，两边必须一致。
+//! 各的。这个测试就是那份代价的对冲 —— 规则 id、命中与否、级别，两边必须一致。
 //!
 //! 语料不在本仓，跑这个测试需要把兄弟仓 `aeolint/sdk` 一起克隆在同级目录下
 //! （`x repo` 的默认布局就是这样）。找不到语料就跳过，不让 CI 因为布局而红。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use aeolint::rules;
@@ -42,8 +46,22 @@ struct Case {
     sitemap: Option<String>,
     #[serde(default)]
     llms: Option<String>,
+    /// The HTTP status of the page response. Defaults to 200.
+    #[serde(default = "default_status")]
+    status: u16,
+    /// The response headers, with lowercase keys.
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
     #[serde(default)]
     expect: Vec<String>,
+    /// The expected severity per rule id. When present, the severities are
+    /// compared too.
+    #[serde(default)]
+    severities: BTreeMap<String, String>,
+}
+
+fn default_status() -> u16 {
+    200
 }
 
 #[test]
@@ -67,6 +85,8 @@ fn rust_engine_matches_the_shared_corpus() {
             page: Page {
                 url: "https://example.test/".into(),
                 html: case.html.clone(),
+                status: case.status,
+                headers: case.headers.clone().into_iter().collect(),
             },
             resources: Resources {
                 robots_txt: case.robots.clone(),
@@ -85,6 +105,22 @@ fn rust_engine_matches_the_shared_corpus() {
             let extra: Vec<_> = got.difference(&want).collect();
             let missing: Vec<_> = want.difference(&got).collect();
             failures.push(format!("{}\n    多出: {extra:?}\n    缺少: {missing:?}", case.id));
+            continue;
+        }
+
+        // 级别对账：语料给了期望级别，就必须一致。
+        for (rule_id, expected) in &case.severities {
+            let Some(f) = findings.iter().find(|f| &f.rule_id == rule_id) else {
+                failures.push(format!("{}\n    {rule_id} 没有命中，级别无从比对", case.id));
+                continue;
+            };
+            if f.severity.as_str() != expected {
+                failures.push(format!(
+                    "{}\n    {rule_id} 级别不一致：Rust 是 {}，语料期望 {expected}",
+                    case.id,
+                    f.severity.as_str()
+                ));
+            }
         }
     }
 
@@ -111,7 +147,7 @@ fn every_rule_in_the_corpus_is_covered() {
         .collect();
 
     // 引擎里存在的规则 id —— 从源码里挑出来：Finding 里的 rule_id 是字面量
-    let src = include_str!("../src/rules/seo.rs").to_string() + &include_str!("../src/rules/aeo.rs").to_string();
+    let src = include_str!("../src/rules/seo.rs").to_string() + include_str!("../src/rules/aeo.rs");
     let mut declared = BTreeSet::new();
     for line in src.lines() {
         // 形如  "seo/title-length",  的字面量

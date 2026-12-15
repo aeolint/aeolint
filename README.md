@@ -110,30 +110,44 @@ aeolint init
 | `seo/heading-order` | Warning | Heading levels do not skip (no `h1` → `h3`). |
 | `seo/canonical-missing` | Error | A `<link rel="canonical">` exists. |
 | `seo/canonical-invalid` | Warning / Error | The canonical URL is present and absolute. |
-| `seo/robots-missing` | Warning | `robots.txt` is reachable. |
-| `seo/sitemap-missing` | Warning | `sitemap.xml` is reachable. |
+| `seo/robots-missing` | Warning | `robots.txt` is reachable **and** the response is not an HTML error page. |
+| `seo/sitemap-missing` | Warning | `sitemap.xml` is reachable **and** the response is not an HTML error page. |
 | `seo/img-alt-missing` | Error | Every `<img>` has an `alt` attribute. |
 | `seo/opengraph-missing` | Warning | `og:title`, `og:description` and `og:image` are all present. |
+| `seo/http-status` | Error | The final response status is 2xx — auditing a 404 audits the error page. |
+| `seo/x-robots-tag` | Info | The `X-Robots-Tag` response header does not say `noindex` / `nofollow`. |
+| `seo/link-canonical-conflict` | Error | The `Link: rel=canonical` header and the page's `<link rel="canonical">` name the same URL. |
 
 ### Module B — AEO / GEO (the AI-era increment)
 
 | Rule ID | Severity | What it checks |
 |---|---|---|
-| `aeo/ai-crawler-blocked` | Error | `robots.txt` does not block `OAI-SearchBot`, `GPTBot`, `ClaudeBot`, `PerplexityBot` or `Google-Extended`. |
+| `aeo/ai-crawler-blocked` | Error / Warning | `robots.txt` does not block the AI crawlers. A **search-citation** crawler (`OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`) being blocked is an **error** — it keeps the site out of AI answers. A **training** crawler (`GPTBot`, `ClaudeBot`, `Google-Extended`, `CCBot`, `Bytespider`) being blocked is only a **warning** — that is your choice, but make it knowingly. |
 | `aeo/ai-crawler-not-allowed` | Info | Those AI crawlers have an explicit `User-agent` group. |
 | `aeo/ai-crawlers-robots-missing` | Warning | `robots.txt` exists at all, so crawler access can be verified. |
-| `aeo/llms-txt-missing` | Warning | `/llms.txt` exists at the site root. |
-| `aeo/llms-txt-empty` | Error | `/llms.txt` is not empty. |
-| `aeo/llms-txt-title-missing` | Warning | `/llms.txt` has an H1 title. |
+| `aeo/llms-txt-missing` | Info | `/llms.txt` exists at the site root. **Informational only**: a 29-site audit found no correlation between having an `llms.txt` and being cited by AI, and Google states AI Overviews / AI Mode do not need one. |
+| `aeo/llms-txt-empty` | Warning | `/llms.txt` is not empty. |
+| `aeo/llms-txt-title-missing` | Info | `/llms.txt` has an H1 title. |
 | `aeo/llms-txt-summary-missing` | Info | `/llms.txt` has a blockquote summary. |
-| `aeo/llms-txt-links-missing` | Warning | `/llms.txt` links to key pages. |
-| `aeo/llms-txt-link-format` | Info | Links use the `- [Title](url): description` format. |
+| `aeo/llms-txt-links-missing` | Info | `/llms.txt` links to key pages. |
+| `aeo/llms-txt-link-format` | Warning | Links use the `- [Title](url): description` format. |
 | `aeo/jsonld-missing` | Warning | JSON-LD structured data exists. |
 | `aeo/jsonld-invalid` | Error | The JSON-LD block is syntactically valid JSON. |
 | `aeo/jsonld-type-suboptimal` | Info | A high-value type (`FAQPage`, `HowTo`, `Article`, `Organization`) is used. |
 | `aeo/content-thin` | Warning | Enough text is server-rendered for a crawler to read (guards against client-only shells). |
 | `aeo/question-headings-missing` | Info | Headings are phrased as What / How / Why questions. |
 | `aeo/tldr-missing` | Info | The first paragraph leads with the conclusion. |
+
+### The three classes of AI crawler
+
+The crawler rules do not treat every AI bot the same, because they are not
+the same kind of visitor:
+
+| Class | Crawlers | In the `robots.txt` rules? | What blocking them means |
+|---|---|---|---|
+| **Search citation** | `OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot` | yes — **Error** | The site drops out of AI answers. |
+| **Training** | `GPTBot`, `ClaudeBot`, `Google-Extended`, `CCBot`, `Bytespider` | yes — **Warning** | Your choice — but make it knowingly. |
+| **User-triggered** | `ChatGPT-User`, `Claude-User`, `Perplexity-User` | **no** | They fetch a page because a human asked for it, and they do **not** read `robots.txt`. Block them at the CDN / WAF instead — a `User-agent:` line for them is a no-op. |
 
 ---
 

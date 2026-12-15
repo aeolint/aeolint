@@ -309,12 +309,28 @@ fn resources_with_robots(robots: &str) -> Resources {
 }
 
 #[test]
-fn blocked_ai_crawler_is_flagged() {
+fn blocked_search_citation_crawler_is_an_error() {
     let res = resources_with_robots("User-agent: OAI-SearchBot\nDisallow: /\n");
     let findings = aeo::ai_crawler_rule(&res);
     let f = find_rule(&findings, "aeo/ai-crawler-blocked").expect("blocked crawler must be reported");
+    // Blocking a search-citation crawler removes the site from AI answers.
     assert_eq!(f.severity, aeolint::Severity::Error);
     assert!(f.message.contains("OAI-SearchBot"), "the bot is named: {}", f.message);
+    assert!(
+        f.message.contains("search-citation"),
+        "the class is named: {}",
+        f.message
+    );
+}
+
+#[test]
+fn blocked_training_crawler_is_only_a_warning() {
+    let res = resources_with_robots("User-agent: GPTBot\nDisallow: /\n");
+    let findings = aeo::ai_crawler_rule(&res);
+    let f = find_rule(&findings, "aeo/ai-crawler-blocked").expect("blocked crawler must be reported");
+    // Blocking a training crawler is the site's own choice.
+    assert_eq!(f.severity, aeolint::Severity::Warning);
+    assert!(f.message.contains("GPTBot"), "the bot is named: {}", f.message);
 }
 
 #[test]
@@ -327,9 +343,24 @@ fn blocked_perplexitybot_is_flagged() {
 }
 
 #[test]
+fn user_triggered_crawlers_are_never_reported() {
+    // They fetch a page because a human asked for it, and they do not read
+    // robots.txt — a rule about them would be advice you cannot act on in
+    // that file.
+    for bot in ["ChatGPT-User", "Claude-User", "Perplexity-User"] {
+        let res = resources_with_robots(&format!("User-agent: {bot}\nDisallow: /\n"));
+        let findings = aeo::ai_crawler_rule(&res);
+        assert!(
+            !findings.iter().any(|f| f.message.contains(bot)),
+            "a user-triggered crawler must never be reported: {findings:?}"
+        );
+    }
+}
+
+#[test]
 fn allowed_ai_crawlers_are_not_flagged_as_blocked() {
     let res = resources_with_robots(
-        "User-agent: OAI-SearchBot\nAllow: /\n\nUser-agent: GPTBot\nAllow: /\n\nUser-agent: ClaudeBot\nAllow: /\n\nUser-agent: PerplexityBot\nAllow: /\n\nUser-agent: Google-Extended\nAllow: /\n",
+        "User-agent: OAI-SearchBot\nAllow: /\n\nUser-agent: Claude-SearchBot\nAllow: /\n\nUser-agent: PerplexityBot\nAllow: /\n\nUser-agent: GPTBot\nAllow: /\n\nUser-agent: ClaudeBot\nAllow: /\n\nUser-agent: Google-Extended\nAllow: /\n\nUser-agent: CCBot\nAllow: /\n\nUser-agent: Bytespider\nAllow: /\n",
     );
     let findings = aeo::ai_crawler_rule(&res);
     assert!(
@@ -339,6 +370,21 @@ fn allowed_ai_crawlers_are_not_flagged_as_blocked() {
     assert!(
         !has_rule(&findings, "aeo/ai-crawler-not-allowed"),
         "explicitly allowed crawlers must not be reported: {findings:?}"
+    );
+}
+
+#[test]
+fn every_robots_governed_crawler_is_reported_when_it_has_no_group() {
+    let res = resources_with_robots("User-agent: *\nAllow: /\n");
+    let findings = aeo::ai_crawler_rule(&res);
+    let count = findings
+        .iter()
+        .filter(|f| f.rule_id == "aeo/ai-crawler-not-allowed")
+        .count();
+    assert_eq!(
+        count,
+        aeo::ROBOTS_GOVERNED_CRAWLERS.len(),
+        "one report per robots.txt-governed crawler: {findings:?}"
     );
 }
 
@@ -359,6 +405,31 @@ fn missing_robots_is_flagged() {
 fn missing_llms_txt_is_flagged() {
     let findings = aeo::llms_txt_rule(&Resources::default());
     let f = find_rule(&findings, "aeo/llms-txt-missing").expect("missing llms.txt must be reported");
+    // A missing llms.txt is informational: the 29-site audit found no
+    // correlation with AI citation rate.
+    assert_eq!(f.severity, aeolint::Severity::Info);
+}
+
+#[test]
+fn empty_llms_txt_is_a_warning() {
+    let res = Resources { llms_txt: Some("   \n  ".to_string()), ..Default::default() };
+    let findings = aeo::llms_txt_rule(&res);
+    let f = find_rule(&findings, "aeo/llms-txt-empty").expect("empty llms.txt must be reported");
+    // The file is there but useless — that is a real problem.
+    assert_eq!(f.severity, aeolint::Severity::Warning);
+}
+
+#[test]
+fn malformed_llms_txt_link_is_a_warning() {
+    let res = Resources {
+        llms_txt: Some(
+            "# AEOLint\n\n> A summary.\n\n## Docs\n- [Start](https://example.com/s)\n"
+                .to_string(),
+        ),
+        ..Default::default()
+    };
+    let findings = aeo::llms_txt_rule(&res);
+    let f = find_rule(&findings, "aeo/llms-txt-link-format").expect("bad link format must be reported");
     assert_eq!(f.severity, aeolint::Severity::Warning);
 }
 
@@ -492,5 +563,182 @@ fn leading_tldr_is_not_flagged() {
     assert!(
         !has_rule(&findings, "aeo/tldr-missing"),
         "a leading TL;DR must be recognized: {findings:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// SEO-09..11: the response headers
+// ---------------------------------------------------------------------------
+
+/// A page with a status code and response headers.
+fn page_with_response(status: u16, headers: &[(&str, &str)]) -> aeolint::site::Page {
+    aeolint::site::Page {
+        url: "https://example.com/page".into(),
+        html: page(
+            "A good title for the page",
+            "A good description that is long enough to pass the fifty character check.",
+            "<p>Body</p>",
+        ),
+        status,
+        headers: headers
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect(),
+    }
+}
+
+#[test]
+fn non_2xx_status_is_an_error() {
+    let p = page_with_response(404, &[]);
+    let findings = seo::http_status_rule(&p);
+    let f = find_rule(&findings, "seo/http-status").expect("a 404 must be reported");
+    assert_eq!(f.severity, aeolint::Severity::Error);
+    assert!(f.message.contains("404"), "the status is named: {}", f.message);
+}
+
+#[test]
+fn redirect_status_is_also_reported() {
+    let p = page_with_response(301, &[]);
+    let findings = seo::http_status_rule(&p);
+    assert!(has_rule(&findings, "seo/http-status"), "a 301 must be reported");
+}
+
+#[test]
+fn ok_status_is_not_reported() {
+    let p = page_with_response(200, &[]);
+    assert!(seo::http_status_rule(&p).is_empty(), "a 200 must not be reported");
+}
+
+#[test]
+fn unknown_status_is_not_reported() {
+    // A local build has no HTTP response at all.
+    let p = aeolint::site::Page::local("file:///tmp/index.html", "<html></html>");
+    assert!(seo::http_status_rule(&p).is_empty(), "an unknown status must not be reported");
+}
+
+#[test]
+fn x_robots_tag_noindex_is_reported_as_info() {
+    let d = doc("<html><head><title>T</title></head><body></body></html>");
+    let p = page_with_response(200, &[("x-robots-tag", "noindex")]);
+    let findings = seo::x_robots_tag_rule(&d, &p);
+    let f = find_rule(&findings, "seo/x-robots-tag").expect("noindex must be reported");
+    assert_eq!(f.severity, aeolint::Severity::Info);
+    assert!(f.message.contains("noindex"), "the directive is named: {}", f.message);
+}
+
+#[test]
+fn x_robots_tag_points_out_the_contradiction() {
+    // The page's markup does not say noindex, so the header contradicts it.
+    let d = doc("<html><head><title>T</title></head><body></body></html>");
+    let p = page_with_response(200, &[("x-robots-tag", "noindex")]);
+    let findings = seo::x_robots_tag_rule(&d, &p);
+    let f = find_rule(&findings, "seo/x-robots-tag").expect("noindex must be reported");
+    assert!(f.message.contains("contradicts"), "the contradiction is named: {}", f.message);
+}
+
+#[test]
+fn x_robots_tag_agreeing_with_the_markup_says_so() {
+    let d = doc("<html><head><meta name=\"robots\" content=\"noindex\"></head><body></body></html>");
+    let p = page_with_response(200, &[("x-robots-tag", "noindex")]);
+    let findings = seo::x_robots_tag_rule(&d, &p);
+    let f = find_rule(&findings, "seo/x-robots-tag").expect("noindex must be reported");
+    assert!(f.message.contains("agrees"), "the agreement is named: {}", f.message);
+}
+
+#[test]
+fn an_indexable_x_robots_tag_is_not_reported() {
+    let d = doc("<html><head><title>T</title></head><body></body></html>");
+    let p = page_with_response(200, &[("x-robots-tag", "max-snippet:-1")]);
+    assert!(seo::x_robots_tag_rule(&d, &p).is_empty(), "an indexable tag must not be reported");
+}
+
+#[test]
+fn a_conflicting_link_canonical_header_is_an_error() {
+    let d = doc(
+        "<html><head><link rel=\"canonical\" href=\"https://example.com/page\"></head><body></body></html>",
+    );
+    let p = page_with_response(200, &[("link", "<https://example.com/other>; rel=\"canonical\"")]);
+    let findings = seo::link_canonical_conflict_rule(&d, &p);
+    let f = find_rule(&findings, "seo/link-canonical-conflict")
+        .expect("a conflicting canonical must be reported");
+    assert_eq!(f.severity, aeolint::Severity::Error);
+    assert!(f.message.contains("https://example.com/other"), "both URLs are named: {}", f.message);
+    assert!(f.message.contains("https://example.com/page"), "both URLs are named: {}", f.message);
+}
+
+#[test]
+fn an_agreeing_link_canonical_header_is_not_reported() {
+    let d = doc(
+        "<html><head><link rel=\"canonical\" href=\"https://example.com/page\"></head><body></body></html>",
+    );
+    let p = page_with_response(200, &[("link", "<https://example.com/page>; rel=\"canonical\"")]);
+    assert!(
+        seo::link_canonical_conflict_rule(&d, &p).is_empty(),
+        "agreeing canonicals must not be reported"
+    );
+}
+
+#[test]
+fn a_link_header_with_another_relation_is_not_a_canonical() {
+    let d = doc(
+        "<html><head><link rel=\"canonical\" href=\"https://example.com/page\"></head><body></body></html>",
+    );
+    let p = page_with_response(200, &[("link", "<https://example.com/other>; rel=\"preload\"")]);
+    assert!(
+        seo::link_canonical_conflict_rule(&d, &p).is_empty(),
+        "a preload link is not a canonical"
+    );
+}
+
+#[test]
+fn the_canonical_is_found_among_several_relations() {
+    let d = doc(
+        "<html><head><link rel=\"canonical\" href=\"https://example.com/page\"></head><body></body></html>",
+    );
+    let p = page_with_response(
+        200,
+        &[("link", "<https://example.com/a>; rel=\"preload\", <https://example.com/other>; rel=\"canonical\"")],
+    );
+    let findings = seo::link_canonical_conflict_rule(&d, &p);
+    assert!(
+        has_rule(&findings, "seo/link-canonical-conflict"),
+        "the canonical among several relations must be found: {findings:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// SEO-06: robots.txt / sitemap.xml presence is judged by content
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_html_error_page_is_not_a_robots_txt() {
+    let res = Resources {
+        robots_txt: Some("<html><body>404 Not Found</body></html>".to_string()),
+        ..Default::default()
+    };
+    assert!(
+        !res.has_robots_content(),
+        "an HTML error page must not count as a robots.txt"
+    );
+}
+
+#[test]
+fn a_real_robots_txt_is_recognized() {
+    let res = Resources {
+        robots_txt: Some("User-agent: *\nAllow: /\n".to_string()),
+        ..Default::default()
+    };
+    assert!(res.has_robots_content(), "a real robots.txt must be recognized");
+}
+
+#[test]
+fn an_html_error_page_is_not_a_sitemap() {
+    let res = Resources {
+        sitemap_xml: Some("<!DOCTYPE html>\n<html><body>Not found</body></html>".to_string()),
+        ..Default::default()
+    };
+    assert!(
+        !res.has_sitemap_content(),
+        "an HTML error page must not count as a sitemap"
     );
 }

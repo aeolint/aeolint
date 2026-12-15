@@ -16,8 +16,9 @@ pub fn run_all(site: &Site, preset: Preset, config: &Config) -> Vec<Finding> {
     if config.family_enabled(seo::FAMILY, preset) {
         findings.extend(seo::run(
             &doc,
-            site.resources.has_robots(),
-            site.resources.sitemap_xml.is_some(),
+            &site.page,
+            site.resources.has_robots_content(),
+            site.resources.has_sitemap_content(),
         ));
     }
 

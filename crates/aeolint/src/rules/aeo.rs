@@ -16,13 +16,131 @@ use crate::site::Resources;
 /// Rule id prefix for this family.
 pub const FAMILY: &str = "aeo";
 
-/// The AI crawlers we care about, with a short label.
-pub const AI_CRAWLERS: &[(&str, &str)] = &[
-    ("OAI-SearchBot", "OpenAI search index (ChatGPT citations)"),
-    ("GPTBot", "OpenAI model training crawler"),
-    ("ClaudeBot", "Anthropic crawler"),
-    ("PerplexityBot", "Perplexity answer engine"),
-    ("Google-Extended", "Google AI/Gemini grounding"),
+/// Which class of AI crawler a bot belongs to.
+///
+/// The three classes are treated differently because they are different kinds
+/// of visitor, and only one of them is under the site's control via
+/// robots.txt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrawlerClass {
+    /// Fetches pages for model training. Blocking it is a choice, not a
+    /// mistake — but a choice worth stating out loud.
+    Training,
+    /// Fetches pages to cite in answers. Blocking this one removes the site
+    /// from AI answers, which is the most expensive thing robots.txt can do.
+    SearchCitation,
+    /// Fetches a page on behalf of a user who asked for it. These crawlers
+    /// do not consult robots.txt, so a robots.txt rule about them is a no-op
+    /// — they have to be blocked at the CDN.
+    UserTriggered,
+}
+
+impl CrawlerClass {
+    /// The human-readable name of the class, used in messages.
+    ///
+    /// The spelling is the same as the TypeScript engine's (`CrawlerClass`),
+    /// because both appear verbatim in the finding messages.
+    pub fn label(&self) -> &'static str {
+        match self {
+            CrawlerClass::Training => "training",
+            CrawlerClass::SearchCitation => "search-citation",
+            CrawlerClass::UserTriggered => "user-triggered",
+        }
+    }
+}
+
+/// One AI crawler the engine knows about.
+#[derive(Debug, Clone, Copy)]
+pub struct AiCrawler {
+    /// The bot name as it appears in a `User-agent:` line.
+    pub name: &'static str,
+    /// A short label for the bot itself.
+    pub label: &'static str,
+    /// Which class it belongs to.
+    pub class: CrawlerClass,
+}
+
+/// The AI crawlers we care about, with a short label and a class.
+///
+/// **The list and the classes are identical in the TypeScript engine** — the
+/// two SDKs reconcile against a shared corpus, and a crawler that only one
+/// side knows about would silently change how many findings a page produces.
+pub const AI_CRAWLERS: &[AiCrawler] = &[
+    // --- search citation: blocking these hides the site from AI answers ---
+    AiCrawler {
+        name: "OAI-SearchBot",
+        label: "OpenAI search index (ChatGPT citations)",
+        class: CrawlerClass::SearchCitation,
+    },
+    AiCrawler {
+        name: "Claude-SearchBot",
+        label: "Anthropic search index (Claude citations)",
+        class: CrawlerClass::SearchCitation,
+    },
+    AiCrawler {
+        name: "PerplexityBot",
+        label: "Perplexity answer engine",
+        class: CrawlerClass::SearchCitation,
+    },
+    // --- training: blocking these is a choice, not an error ---
+    AiCrawler {
+        name: "GPTBot",
+        label: "OpenAI model training crawler",
+        class: CrawlerClass::Training,
+    },
+    AiCrawler {
+        name: "ClaudeBot",
+        label: "Anthropic model training crawler",
+        class: CrawlerClass::Training,
+    },
+    AiCrawler {
+        name: "Google-Extended",
+        label: "Google AI/Gemini grounding",
+        class: CrawlerClass::Training,
+    },
+    AiCrawler {
+        name: "CCBot",
+        label: "Common Crawl (open training corpus)",
+        class: CrawlerClass::Training,
+    },
+    AiCrawler {
+        name: "Bytespider",
+        label: "ByteDance model training crawler",
+        class: CrawlerClass::Training,
+    },
+    // --- user-triggered: not governed by robots.txt at all ---
+    AiCrawler {
+        name: "ChatGPT-User",
+        label: "ChatGPT on behalf of a user (not governed by robots.txt)",
+        class: CrawlerClass::UserTriggered,
+    },
+    AiCrawler {
+        name: "Claude-User",
+        label: "Claude on behalf of a user (not governed by robots.txt)",
+        class: CrawlerClass::UserTriggered,
+    },
+    AiCrawler {
+        name: "Perplexity-User",
+        label: "Perplexity on behalf of a user (not governed by robots.txt)",
+        class: CrawlerClass::UserTriggered,
+    },
+];
+
+/// The crawlers whose access robots.txt actually governs.
+///
+/// User-triggered crawlers are excluded on purpose: they fetch a page
+/// because a human asked for it, and they do not read robots.txt. A
+/// `User-agent: ChatGPT-User` line is a no-op — to stop those requests you
+/// have to block them at the CDN / WAF.
+pub const ROBOTS_GOVERNED_CRAWLERS: &[AiCrawler] = &[
+    AI_CRAWLERS[0],
+    AI_CRAWLERS[1],
+    AI_CRAWLERS[2],
+    AI_CRAWLERS[3],
+    AI_CRAWLERS[4],
+    AI_CRAWLERS[5],
+    AI_CRAWLERS[6],
+    AI_CRAWLERS[7],
 ];
 
 /// Run every AEO/GEO rule.
@@ -36,6 +154,16 @@ pub fn run(doc: &Doc, resources: &Resources) -> Vec<Finding> {
 }
 
 /// AEO-01 — AI crawlers must not be blocked in robots.txt.
+///
+/// The severity depends on the class of the crawler:
+/// - **search citation** crawlers are blocked with an **error** — blocking
+///   them removes the site from AI answers, which is the most expensive
+///   thing a robots.txt can do.
+/// - **training** crawlers are blocked with a **warning** — that is a
+///   legitimate choice, but one worth making knowingly.
+/// - **user-triggered** crawlers are not reported here at all: they do not
+///   read robots.txt, so a rule about them would be advice you cannot act
+///   on in that file.
 pub fn ai_crawler_rule(resources: &Resources) -> Vec<Finding> {
     let mut out = Vec::new();
     let robots = match &resources.robots_txt {
@@ -50,7 +178,7 @@ pub fn ai_crawler_rule(resources: &Resources) -> Vec<Finding> {
                     "Publish a robots.txt that explicitly allows AI crawlers.",
                 )
                 .with_example(
-                    "User-agent: OAI-SearchBot\nAllow: /\n\nUser-agent: GPTBot\nAllow: /\n\nUser-agent: ClaudeBot\nAllow: /\n\nUser-agent: PerplexityBot\nAllow: /\n\nUser-agent: Google-Extended\nAllow: /\n",
+                    "User-agent: OAI-SearchBot\nAllow: /\n\nUser-agent: Claude-SearchBot\nAllow: /\n\nUser-agent: PerplexityBot\nAllow: /\n\nUser-agent: GPTBot\nAllow: /\n\nUser-agent: ClaudeBot\nAllow: /\n\nUser-agent: Google-Extended\nAllow: /\n",
                 )
                 .with_location("/robots.txt"),
             );
@@ -59,19 +187,45 @@ pub fn ai_crawler_rule(resources: &Resources) -> Vec<Finding> {
     };
 
     let lower = robots.to_ascii_lowercase();
-    for (bot, label) in AI_CRAWLERS {
+    for crawler in ROBOTS_GOVERNED_CRAWLERS {
+        let bot = crawler.name;
         let lowered = bot.to_ascii_lowercase();
         let section = robots_section(&lower, &lowered);
         match section {
             Some(directives) => {
                 if section_blocks(&directives) {
+                    let (severity, message, suggestion) = match crawler.class {
+                        CrawlerClass::SearchCitation => (
+                            Severity::Error,
+                            format!(
+                                "robots.txt blocks {bot} ({}). This is a search-citation crawler: blocking it keeps the site out of AI answers.",
+                                crawler.label
+                            ),
+                            format!(
+                                "Allow {bot} in robots.txt — it is the crawler that brings traffic from AI answers."
+                            ),
+                        ),
+                        CrawlerClass::Training => (
+                            Severity::Warning,
+                            format!(
+                                "robots.txt blocks {bot} ({}). This is a model-training crawler, so blocking it is a choice — make it knowingly.",
+                                crawler.label
+                            ),
+                            format!(
+                                "If you want to allow {bot} for training, add `User-agent: {bot}` + `Allow: /`; if not, no change is needed."
+                            ),
+                        ),
+                        CrawlerClass::UserTriggered => unreachable!(
+                            "user-triggered crawlers are not governed by robots.txt and never reach this branch"
+                        ),
+                    };
                     out.push(
                         Finding::new(
                             "aeo/ai-crawler-blocked",
                             FAMILY,
-                            Severity::Error,
-                            format!("robots.txt blocks {bot} ({label})."),
-                            format!("Allow {bot} in robots.txt so AI engines can read the site."),
+                            severity,
+                            message,
+                            suggestion,
                         )
                         .with_example(format!("User-agent: {bot}\nAllow: /"))
                         .with_location(format!("/robots.txt ({bot})")),
@@ -84,7 +238,12 @@ pub fn ai_crawler_rule(resources: &Resources) -> Vec<Finding> {
                         "aeo/ai-crawler-not-allowed",
                         FAMILY,
                         Severity::Info,
-                        format!("robots.txt has no explicit group for {bot} ({label})."),
+                        format!(
+                            "robots.txt has no explicit group for {bot} ({}). It is a {} crawler{}.",
+                            crawler.label,
+                            crawler.class.label(),
+                            why_explicit_matters(crawler.class)
+                        ),
                         format!(
                             "Add an explicit `User-agent: {bot}` + `Allow: /` group so {bot} access is unambiguous."
                         ),
@@ -96,6 +255,25 @@ pub fn ai_crawler_rule(resources: &Resources) -> Vec<Finding> {
         }
     }
     out
+}
+
+/// Why is an explicit `User-agent` group worth writing down?
+///
+/// The wording differs per class, because "worth writing explicitly" means
+/// different things for a crawler you want to invite and one you want to
+/// keep out.
+fn why_explicit_matters(class: CrawlerClass) -> &'static str {
+    match class {
+        CrawlerClass::SearchCitation => {
+            " — it is how AI answers find you, so the policy should be stated, not left to the wildcard"
+        }
+        CrawlerClass::Training => {
+            " — the wildcard group decides for you, so the training policy is never written down"
+        }
+        CrawlerClass::UserTriggered => {
+            " — it does not read robots.txt, so only a CDN rule can stop it"
+        }
+    }
 }
 
 /// A parsed robots.txt group: the agents it names plus its directives.
@@ -176,10 +354,8 @@ fn section_blocks(directives: &[(String, String)]) -> bool {
                 }
                 blocked = true;
             }
-            "allow" => {
-                if val == "/" {
-                    return false;
-                }
+            "allow" if val == "/" => {
+                return false;
             }
             _ => {}
         }
@@ -188,6 +364,14 @@ fn section_blocks(directives: &[(String, String)]) -> bool {
 }
 
 /// AEO-02 — llms.txt must exist and be well-formed.
+///
+/// The *missing* checks are **info**, not warning: a 29-site audit found no
+/// correlation between having an llms.txt and being cited by AI, and Google
+/// states that AI Overviews / AI Mode do not need one. A missing llms.txt is
+/// therefore a fact about the site, not a defect to fix.
+///
+/// The checks that stay at warning level are the ones where the file *is*
+/// there but is broken — an empty file, or a link without its description.
 pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
     let mut out = Vec::new();
     let llms = match &resources.llms_txt {
@@ -197,9 +381,9 @@ pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
                 Finding::new(
                     "aeo/llms-txt-missing",
                     FAMILY,
-                    Severity::Warning,
+                    Severity::Info,
                     "/llms.txt is missing.",
-                    "Publish an /llms.txt that gives AI agents a curated map of your site.",
+                    "Optional: publish an /llms.txt that gives AI agents a curated map of your site.",
                 )
                 .with_example(
                     "# AEOLint\n\n> The all-in-one linter for SEO, AEO, and GEO.\n\n## Docs\n- [Getting started](https://example.com/docs/start): how to install and run AEOLint.",
@@ -216,7 +400,7 @@ pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
             Finding::new(
                 "aeo/llms-txt-empty",
                 FAMILY,
-                Severity::Error,
+                Severity::Warning,
                 "/llms.txt is empty.",
                 "Fill /llms.txt with an H1 title, a blockquote summary and links to key pages.",
             )
@@ -235,7 +419,7 @@ pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
             Finding::new(
                 "aeo/llms-txt-title-missing",
                 FAMILY,
-                Severity::Warning,
+                Severity::Info,
                 "/llms.txt has no H1 title (a line starting with `# `).",
                 "Start the file with an H1 describing the site, e.g. `# Your Site Name`.",
             )
@@ -247,7 +431,7 @@ pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
                     Finding::new(
                         "aeo/llms-txt-title-missing",
                         FAMILY,
-                        Severity::Warning,
+                        Severity::Info,
                         "The /llms.txt H1 title is empty or too short.",
                         "Give the /llms.txt H1 a descriptive site name.",
                     )
@@ -274,6 +458,8 @@ pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
 
     // Link format: markdown links with a colon-separated description.
     let link_re = Regex::new(r"^\s*[-*]\s*\[([^\]]+)\]\(([^)]+)\)\s*:\s*(.+)$").expect("valid regex");
+    // A link that exists but lacks the `: description` suffix.
+    let bare_link_re = Regex::new(r"^\s*[-*]\s*\[[^\]]+\]\([^)]+\)\s*$").expect("valid regex");
     let mut links = 0usize;
     let mut bad_links = 0usize;
     for line in llms.lines() {
@@ -285,8 +471,7 @@ pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
         if link_re.is_match(l) {
             continue;
         }
-        // A link that exists but lacks the `: description` suffix.
-        if Regex::new(r"^\s*[-*]\s*\[[^\]]+\]\([^)]+\)\s*$").expect("valid regex").is_match(l) {
+        if bare_link_re.is_match(l) {
             bad_links += 1;
         }
     }
@@ -295,7 +480,7 @@ pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
             Finding::new(
                 "aeo/llms-txt-links-missing",
                 FAMILY,
-                Severity::Warning,
+                Severity::Info,
                 "/llms.txt contains no links to key pages.",
                 "List the important pages as `- [Title](url): description` entries.",
             )
@@ -306,7 +491,7 @@ pub fn llms_txt_rule(resources: &Resources) -> Vec<Finding> {
             Finding::new(
                 "aeo/llms-txt-link-format",
                 FAMILY,
-                Severity::Info,
+                Severity::Warning,
                 format!("{bad_links} link(s) in /llms.txt lack the `: description` suffix."),
                 "Use the format `- [Title](https://url): short description` for every link.",
             )
@@ -380,13 +565,18 @@ pub fn json_ld_rule(doc: &Doc) -> Vec<Finding> {
     for block in &jsonld {
         let value: Value = match serde_json::from_str(block.trim()) {
             Ok(v) => v,
-            Err(e) => {
+            Err(_) => {
+                // The parser's own error text is deliberately **not** quoted
+                // here: serde_json and JSON.parse word their errors
+                // differently, and the two engines are reconciled against a
+                // shared corpus. The message says what is wrong, not which
+                // parser said so.
                 out.push(
                     Finding::new(
                         "aeo/jsonld-invalid",
                         FAMILY,
                         Severity::Error,
-                        format!("A JSON-LD block is not valid JSON: {e}."),
+                        "A JSON-LD block is not valid JSON.",
                         "Fix the JSON syntax so the block parses as valid JSON.",
                     )
                     .with_location("script[type=\"application/ld+json\"]"),

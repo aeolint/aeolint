@@ -15,12 +15,41 @@ pub enum Target {
 }
 
 /// A single fetched page.
+///
+/// The response metadata (`status`, `headers`) is part of the page, not an
+/// afterthought: `X-Robots-Tag`, `Link: rel=canonical` and the final status
+/// code are only visible in the response headers. A body-only view of a page
+/// cannot answer "will this be indexed?" — so the headers travel with the
+/// body.
 #[derive(Debug, Clone)]
 pub struct Page {
     /// The URL the page was served from (may be a `file://` URL for local runs).
     pub url: String,
     /// Raw HTML body.
     pub html: String,
+    /// The final HTTP status code (after redirects). `0` when unknown.
+    pub status: u16,
+    /// The response headers. Keys are lowercased, so `X-Robots-Tag` is
+    /// looked up as `x-robots-tag`.
+    pub headers: HashMap<String, String>,
+}
+
+impl Page {
+    /// A page with no response metadata — the status is unknown and there
+    /// are no headers. Used for local builds, which have no HTTP response.
+    pub fn local(url: impl Into<String>, html: impl Into<String>) -> Page {
+        Page {
+            url: url.into(),
+            html: html.into(),
+            status: 0,
+            headers: HashMap::new(),
+        }
+    }
+
+    /// Look a header up by its lowercase name.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(|s| s.as_str())
+    }
 }
 
 /// Auxiliary site resources that were probed, with their outcome.
@@ -41,6 +70,84 @@ impl Resources {
     pub fn has_robots(&self) -> bool {
         self.robots_txt.is_some()
     }
+
+    /// Whether robots.txt was fetched **and** actually looks like robots.txt.
+    ///
+    /// A server that answers every path with `200 OK` and an HTML error
+    /// page makes "the body came back" useless as a presence test: the
+    /// body says `<html>404</html>`, not a robots file. So the body has to
+    /// look like one — it must not be an HTML document.
+    pub fn has_robots_content(&self) -> bool {
+        self.robots_txt.as_deref().map(is_robots_body).unwrap_or(false)
+    }
+
+    /// Whether sitemap.xml was fetched **and** actually looks like a sitemap.
+    ///
+    /// Same reasoning as `has_robots_content`: a 200 response whose body is
+    /// an HTML error page is not a sitemap.
+    pub fn has_sitemap_content(&self) -> bool {
+        self.sitemap_xml.as_deref().map(is_sitemap_body).unwrap_or(false)
+    }
+}
+
+/// Does this body look like a robots.txt rather than an HTML error page?
+///
+/// The test is deliberately simple and identical on both engines: the body
+/// must not start with an HTML doctype / `<html>` / `<head>` / `<body>` tag
+/// once leading whitespace and BOMs are removed.
+pub fn is_robots_body(body: &str) -> bool {
+    !looks_like_html(body)
+}
+
+/// Does this body look like a sitemap rather than an HTML error page?
+///
+/// A sitemap is XML. A body that opens with an HTML tag is an error page
+/// wearing a 200 status code.
+pub fn is_sitemap_body(body: &str) -> bool {
+    !looks_like_html(body)
+}
+
+/// Does this body look like an HTML document?
+///
+/// The same test the TypeScript engine applies (`looksLikeHtml` in
+/// `src/index.ts`): strip leading whitespace and a BOM, lower-case, and see
+/// whether the body opens with an HTML tag.
+///
+/// The whitespace set is spelled out rather than delegated to
+/// `char::is_whitespace()`, because JavaScript's `\s` and Rust's
+/// `is_whitespace()` differ by one code point (U+0085). Spelling it out
+/// keeps the two engines in step.
+fn looks_like_html(body: &str) -> bool {
+    let head = body.trim_start_matches(is_leading_whitespace);
+    let lower = head.to_ascii_lowercase();
+    lower.starts_with("<!doctype html")
+        || lower.starts_with("<html")
+        || lower.starts_with("<head")
+        || lower.starts_with("<body")
+}
+
+/// Is this character one of the ones JavaScript's `\s` matches?
+///
+/// The list is the ECMAScript `\s` set: whitespace, line terminators and the
+/// byte-order mark.
+fn is_leading_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n'
+            | '\u{b}'
+            | '\u{c}'
+            | '\r'
+            | ' '
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+            | '\u{feff}'
+    )
 }
 
 /// The full audit input handed to the rule modules.
@@ -79,7 +186,7 @@ impl Site {
     }
 }
 
-/// Fetch a URL over HTTP(S) and return the response body.
+/// Fetch a URL over HTTP(S) and return the response body plus its metadata.
 pub fn fetch_url(url: &str) -> Result<Page> {
     let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(20))
@@ -91,8 +198,34 @@ pub fn fetch_url(url: &str) -> Result<Page> {
         .call()
         .with_context(|| format!("cannot fetch {url}"))?;
 
+    let status = resp.status();
+    let headers = collect_headers(&resp);
     let body = resp.into_string().context("cannot read response body")?;
-    Ok(Page { url: url.to_string(), html: body })
+    Ok(Page { url: url.to_string(), html: body, status, headers })
+}
+
+/// Copy the response headers into a map with lowercase keys.
+///
+/// Header names are case-insensitive on the wire, so the map is keyed by the
+/// lowercased name. When a header appears twice the values are joined with
+/// `", "`, which is what HTTP itself does for list-valued headers — and what
+/// `Link` needs in order to carry more than one relation.
+pub fn collect_headers(resp: &ureq::Response) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    for name in resp.headers_names() {
+        let values = resp.all(&name);
+        if values.is_empty() {
+            continue;
+        }
+        let joined = values
+            .iter()
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.insert(name, joined);
+    }
+    out
 }
 
 /// Probe robots.txt, sitemap.xml and llms.txt next to the given URL.
@@ -138,7 +271,9 @@ fn read_local_page(path: &Path) -> Result<Page> {
     let html = std::fs::read_to_string(&file)
         .with_context(|| format!("cannot read {}", file.display()))?;
     let url = format!("file://{}", file.display());
-    Ok(Page { url, html })
+    // A local build has no HTTP response: the status is unknown (0) and
+    // there are no response headers.
+    Ok(Page::local(url, html))
 }
 
 /// Probe local site resources next to the audited root.
