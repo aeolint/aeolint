@@ -7,6 +7,8 @@
 
 pub mod config;
 pub mod finding;
+pub mod links;
+pub mod llms;
 pub mod page;
 pub mod report;
 pub mod rules;
@@ -15,6 +17,7 @@ pub mod site;
 
 pub use config::Config;
 pub use finding::{Finding, Preset, Severity};
+pub use llms::extract_llms_links;
 pub use page::{page_info, PageInfo};
 pub use report::JsonReport;
 pub use score::Score;
@@ -23,11 +26,56 @@ pub use site::{Site, Target};
 /// The version of AEOLint.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The optional inputs a caller can hand to the engine.
+///
+/// The engine is a **pure function** — it never touches the network. Two of
+/// the checks need information the engine cannot work out on its own:
+///
+/// - `query` — the question the user asked. Whether a page covers it is a
+///   judgement about a question the engine was never told.
+/// - `link_status` — what came back when the caller fetched each link in
+///   llms.txt. Whether a link opens is a fact about the network, and the
+///   engine is not allowed to go and look.
+///
+/// So both are **inputs**: the caller fetches, the engine judges. A rule
+/// whose input is missing stays silent rather than guessing — an unchecked
+/// link is "not checked", not "unreachable".
+///
+/// The TypeScript engine has the same shape (`AuditOptions` in
+/// `aeolint/sdk/src/types.d.ts`); the two must accept the same inputs and
+/// reach the same verdict.
+#[derive(Debug, Clone, Default)]
+pub struct AuditOptions {
+    /// The question the page is supposed to answer.
+    pub query: Option<String>,
+    /// The HTTP status of each link in llms.txt, keyed by URL.
+    pub link_status: Option<std::collections::HashMap<String, u16>>,
+}
+
 /// Audit a site and return the JSON report.
-pub fn audit(target: Target, preset: Preset, config: &Config) -> anyhow::Result<JsonReport> {
+pub fn audit(
+    target: Target,
+    preset: Preset,
+    config: &Config,
+    opts: &AuditOptions,
+) -> anyhow::Result<JsonReport> {
     let site = Site::load(target)?;
+    audit_site(&site, preset, config, opts)
+}
+
+/// Audit an already-loaded site and return the JSON report.
+///
+/// Splitting the load from the audit is what lets the CLI check the llms.txt
+/// links *before* the rules run: the links come out of the fetched llms.txt,
+/// and their statuses are handed to the engine with the rest of the options.
+pub fn audit_site(
+    site: &Site,
+    preset: Preset,
+    config: &Config,
+    opts: &AuditOptions,
+) -> anyhow::Result<JsonReport> {
     let doc = rules::common::Doc::new(&site.page.html);
-    let findings = rules::run_all(&site, preset, config);
+    let findings = rules::run_all(site, preset, config, opts);
     let score = score::score(&findings);
     let target_label = match &site.target {
         Target::Url(u) => u.clone(),
@@ -38,7 +86,7 @@ pub fn audit(target: Target, preset: Preset, config: &Config) -> anyhow::Result<
         Target::Path(p) => absolute_label(p),
     };
     let response = report::response_info(&site.page);
-    let page_info = page::page_info(&doc, &site);
+    let page_info = page::page_info(&doc, site);
     Ok(JsonReport::new(
         target_label,
         preset.as_str(),

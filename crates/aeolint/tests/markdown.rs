@@ -218,9 +218,9 @@ fn the_rule_registry_covers_every_rule_the_engine_can_fire() {
 #[test]
 fn the_rule_totals_match_the_presets() {
     // The TypeScript engine's `rulesForPreset` — the two must agree.
-    assert_eq!(rules_for_preset(Preset::Recommended), 34);
+    assert_eq!(rules_for_preset(Preset::Recommended), 39);
     assert_eq!(rules_for_preset(Preset::Seo), 19);
-    assert_eq!(rules_for_preset(Preset::Aeo), 15);
+    assert_eq!(rules_for_preset(Preset::Aeo), 20);
 }
 
 #[test]
@@ -239,6 +239,7 @@ fn a_local_target_is_reported_by_its_absolute_path() {
         aeolint::Target::Path(target.clone()),
         Preset::Recommended,
         &aeolint::Config::default(),
+        &aeolint::AuditOptions::default(),
     )
     .expect("the audit should succeed");
 

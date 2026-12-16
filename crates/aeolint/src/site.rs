@@ -14,6 +14,9 @@ pub enum Target {
     Path(PathBuf),
 }
 
+/// The User-Agent we identify as.
+pub const USER_AGENT: &str = "AEOLint/0.1.0 (+https://github.com/aeolint/aeolint)";
+
 /// A single fetched page.
 ///
 /// The response metadata (`status`, `headers`) is part of the page, not an
@@ -206,7 +209,7 @@ impl Site {
 pub fn fetch_url(url: &str) -> Result<Page> {
     let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(20))
-        .user_agent("AEOLint/0.1.0 (+https://github.com/aeolint/aeolint)")
+        .user_agent(USER_AGENT)
         .build();
 
     let resp = agent
@@ -261,7 +264,7 @@ fn fetch_resources(url: &str) -> Result<Resources> {
         let target = format!("{base}/{path}");
         let agent = ureq::AgentBuilder::new()
             .timeout(std::time::Duration::from_secs(10))
-            .user_agent("AEOLint/0.1.0 (+https://github.com/aeolint/aeolint)")
+            .user_agent(USER_AGENT)
             .build();
         match agent.get(&target).call() {
             Ok(resp) => resp.into_string().ok(),

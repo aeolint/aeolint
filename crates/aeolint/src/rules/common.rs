@@ -1,7 +1,7 @@
 //! Shared HTML parsing helpers used by both rule modules.
 
 use regex::Regex;
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use std::sync::OnceLock;
 
 /// A parsed document with lazily-computed selectors.
@@ -75,6 +75,39 @@ impl Doc {
         })
     }
 
+    /// The answer-first pairs: every `<h2>` / `<h3>` and the paragraph that
+    /// answers it.
+    ///
+    /// The paragraph is found by walking the heading's **siblings** — the
+    /// nodes that share its parent — not by searching the whole document.
+    /// That distinction matters: a page with two sections has two `<p>`
+    /// elements, and only the one right after the heading belongs to it.
+    /// Walking siblings is also what makes "the next heading ends the
+    /// section" fall out naturally.
+    ///
+    /// The walk stops at the next heading (the paragraph belongs to that
+    /// heading instead), at a non-empty `<p>` (that is the answer), or after
+    /// `max_steps` siblings. Empty `<p>` elements are skipped — they are
+    /// spacing, not an answer.
+    pub fn answer_first_pairs(&self, max_steps: usize) -> Vec<(String, Option<String>)> {
+        let sel = match Selector::parse("h2, h3") {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for el in self.html.select(&sel) {
+            let title = el.text().collect::<Vec<_>>().join(" ").trim().to_string();
+            if title.is_empty() {
+                // An empty heading says nothing, so there is nothing to
+                // answer. Skipping it keeps the report free of findings
+                // about headings the reader cannot see either.
+                continue;
+            }
+            out.push((title, first_sibling_paragraph(el, max_steps)));
+        }
+        out
+    }
+
     /// The visible text of the body.
     ///
     /// Scripts and styles are **not** stripped. `scraper::ElementRef::text()`
@@ -94,6 +127,65 @@ impl Doc {
         }
         normalize_ws(&text)
     }
+}
+
+/// The first non-empty `<p>` among the siblings that follow an element.
+///
+/// The walk is deliberately narrow:
+///
+/// - **Text nodes are skipped.** The whitespace between two tags is a text
+///   node; treating it as "the next thing" would spend the step budget
+///   without ever finding a paragraph.
+/// - **A heading stops the walk.** The paragraph after the next heading
+///   belongs to *that* heading, so reporting it here would double-count it.
+/// - **Only `<p>` counts.** A `<div>` or a `<ul>` is not the answer
+///   paragraph; we keep looking past them for the `<p>` that is.
+/// - **Empty paragraphs are skipped.** They are vertical spacing, not an
+///   answer.
+///
+/// `max_steps` bounds the walk so that a heading followed by a hundred
+/// `<div>`s does not cost a hundred comparisons.
+fn first_sibling_paragraph(el: ElementRef<'_>, max_steps: usize) -> Option<String> {
+    let mut node = el.next_sibling();
+    let mut steps = 0usize;
+    while steps < max_steps {
+        steps += 1;
+        let sibling = node?;
+        node = sibling.next_sibling();
+
+        // Text nodes carry no answer; skip them.
+        if sibling.value().is_text() {
+            continue;
+        }
+        let Some(element) = sibling.value().as_element() else {
+            continue;
+        };
+        let tag = element.name();
+        if is_heading_tag(tag) {
+            // The next section starts here; its paragraph is not ours.
+            return None;
+        }
+        if tag != "p" {
+            continue;
+        }
+        // Collect the paragraph's text the same way `Doc::select` does:
+        // every descendant text node, joined with a single space.
+        let text = match ElementRef::wrap(sibling) {
+            Some(el) => el.text().collect::<Vec<_>>().join(" ").trim().to_string(),
+            None => continue,
+        };
+        if text.is_empty() {
+            // An empty paragraph is spacing, not an answer — keep looking.
+            continue;
+        }
+        return Some(text);
+    }
+    None
+}
+
+/// Is this tag a heading?
+fn is_heading_tag(tag: &str) -> bool {
+    matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
 
 /// Build the opening tag of an element, including its attributes.

@@ -7,6 +7,7 @@ pub mod seo;
 use crate::config::Config;
 use crate::finding::{Finding, Preset};
 use crate::site::Site;
+use crate::AuditOptions;
 
 /// Every rule the engine implements, in execution order (SEO first, then AEO).
 ///
@@ -56,6 +57,11 @@ pub const RULES: &[(&str, &str)] = &[
     ("aeo/content-thin", aeo::FAMILY),
     ("aeo/question-headings-missing", aeo::FAMILY),
     ("aeo/tldr-missing", aeo::FAMILY),
+    ("aeo/answer-first-missing", aeo::FAMILY),
+    ("aeo/llms-txt-link-unreachable", aeo::FAMILY),
+    ("aeo/llms-full-txt-missing", aeo::FAMILY),
+    ("aeo/llms-full-txt-empty", aeo::FAMILY),
+    ("aeo/query-coverage-missing", aeo::FAMILY),
 ];
 
 /// The number of rules in a family.
@@ -76,7 +82,17 @@ pub fn rules_for_preset(preset: Preset) -> usize {
 }
 
 /// Run the rule set against a site and return all findings.
-pub fn run_all(site: &Site, preset: Preset, config: &Config) -> Vec<Finding> {
+///
+/// The `opts` carry the two things the engine cannot work out on its own:
+/// the question the user asked, and the outcome of the link check the caller
+/// performed. Both are absent in the common case, and the rules that read
+/// them stay quiet.
+pub fn run_all(
+    site: &Site,
+    preset: Preset,
+    config: &Config,
+    opts: &AuditOptions,
+) -> Vec<Finding> {
     let doc = common::Doc::new(&site.page.html);
     let mut findings = Vec::new();
 
@@ -90,7 +106,7 @@ pub fn run_all(site: &Site, preset: Preset, config: &Config) -> Vec<Finding> {
     }
 
     if config.family_enabled(aeo::FAMILY, preset) {
-        findings.extend(aeo::run(&doc, &site.resources));
+        findings.extend(aeo::run(&doc, &site.resources, opts));
     }
 
     // Apply per-rule enable/disable and severity overrides from the config.

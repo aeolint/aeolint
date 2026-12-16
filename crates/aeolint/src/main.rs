@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use aeolint::config::Config;
 use aeolint::finding::Preset;
 use aeolint::site::Target;
+use aeolint::AuditOptions;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -46,6 +47,25 @@ enum Command {
         /// Exit with code 1 when the score drops below this value.
         #[arg(long)]
         fail_under: Option<u8>,
+        /// The question this page is supposed to answer.
+        ///
+        /// With it, the engine checks whether the page covers the question.
+        #[arg(long)]
+        query: Option<String>,
+        /// Check that the links in /llms.txt actually open.
+        ///
+        /// Off by default: checking links means going out to the network,
+        /// which is not something a linter should do on its own.
+        #[arg(long)]
+        check_links: bool,
+        /// A JSON file mapping each llms.txt link to the HTTP status it
+        /// returned, e.g. `{"https://example.com/a": 200}`.
+        ///
+        /// The engine never fetches anything — the caller does, and hands
+        /// the outcome in. A link that is not in the file counts as
+        /// "not checked", not as "broken".
+        #[arg(long)]
+        link_status: Option<PathBuf>,
     },
     /// Write a starter aeolint.config.json into the current directory.
     Init {
@@ -79,7 +99,17 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::Check { target, preset, json, markdown, config, fail_under } => {
+        Command::Check {
+            target,
+            preset,
+            json,
+            markdown,
+            config,
+            fail_under,
+            query,
+            check_links,
+            link_status,
+        } => {
             let preset = Preset::parse(&preset)?;
 
             // Determine where to search for a config file.
@@ -104,7 +134,18 @@ fn main() -> Result<()> {
                 Target::Path(path)
             };
 
-            let report = aeolint::audit(target_enum, preset, &cfg)?;
+            // The site is loaded here rather than inside the audit, so the
+            // llms.txt links can be checked before the rules run.
+            let site = aeolint::Site::load(target_enum)?;
+
+            // The engine does no network I/O: whatever the caller checked
+            // comes in as an input.
+            let opts = AuditOptions {
+                query,
+                link_status: link_statuses(&site, check_links, link_status.as_deref())?,
+            };
+
+            let report = aeolint::audit_site(&site, preset, &cfg, &opts)?;
 
             if let Some(p) = &config_path {
                 eprintln!("config: {}", p.display());
@@ -153,4 +194,49 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// The status of every link in the site's llms.txt.
+///
+/// Two ways in, and they combine:
+///
+/// - `--check-links` makes the CLI go out and fetch each link itself;
+/// - `--link-status <file>` hands in a JSON map the caller already built.
+///
+/// `None` when neither was given, and also when there is no llms.txt to
+/// check — a file that was never fetched has no links, and reporting every
+/// link as dead would be a lie. The rule that reads the map stays quiet in
+/// both cases.
+fn link_statuses(
+    site: &aeolint::Site,
+    check_links: bool,
+    status_file: Option<&std::path::Path>,
+) -> anyhow::Result<Option<std::collections::HashMap<String, u16>>> {
+    let mut statuses: Option<std::collections::HashMap<String, u16>> = None;
+
+    if let Some(path) = status_file {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
+        let map: std::collections::HashMap<String, u16> =
+            serde_json::from_str(&raw).map_err(|e| {
+                anyhow::anyhow!("invalid link status map in {}: {e}", path.display())
+            })?;
+        statuses = Some(map);
+    }
+
+    if check_links {
+        let Some(llms) = site.resources.llms_txt.as_deref() else {
+            return Ok(statuses);
+        };
+        if !site.resources.has_llms_content() {
+            return Ok(statuses);
+        }
+        let fetched = aeolint::links::check_llms_links(llms);
+        let map = statuses.get_or_insert_with(std::collections::HashMap::new);
+        for (url, status) in fetched {
+            map.insert(url, status);
+        }
+    }
+
+    Ok(statuses)
 }

@@ -14,12 +14,12 @@
 //! 语料不在本仓，跑这个测试需要把兄弟仓 `aeolint/sdk` 一起克隆在同级目录下
 //! （`x repo` 的默认布局就是这样）。找不到语料就跳过，不让 CI 因为布局而红。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use aeolint::rules;
 use aeolint::site::{Page, Resources, Site, Target};
-use aeolint::{Config, Preset};
+use aeolint::{AuditOptions, Config, Preset};
 
 /// 语料路径：crates/aeolint → aeolint → aeolint/ → aeolint/sdk/fixtures/
 fn corpus_path() -> Option<PathBuf> {
@@ -46,6 +46,15 @@ struct Case {
     sitemap: Option<String>,
     #[serde(default)]
     llms: Option<String>,
+    /// The body of llms-full.txt, if the site has one.
+    #[serde(default, rename = "llmsFull")]
+    llms_full: Option<String>,
+    /// The question the page is supposed to answer.
+    #[serde(default)]
+    query: Option<String>,
+    /// The HTTP status of each llms.txt link, keyed by URL.
+    #[serde(default, rename = "linkStatus")]
+    link_status: Option<BTreeMap<String, u16>>,
     /// The HTTP status of the page response. Defaults to 200.
     #[serde(default = "default_status")]
     status: u16,
@@ -92,12 +101,22 @@ fn rust_engine_matches_the_shared_corpus() {
                 robots_txt: case.robots.clone(),
                 sitemap_xml: case.sitemap.clone(),
                 llms_txt: case.llms.clone(),
-                llms_full_txt: None,
+                llms_full_txt: case.llms_full.clone(),
             },
             root: None,
         };
 
-        let findings = rules::run_all(&site, Preset::Recommended, &Config::default());
+        // The two optional inputs the engine cannot work out on its own.
+        // The corpus carries them so that both engines get the same ones.
+        let opts = AuditOptions {
+            query: case.query.clone(),
+            link_status: case
+                .link_status
+                .as_ref()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect::<HashMap<String, u16>>()),
+        };
+
+        let findings = rules::run_all(&site, Preset::Recommended, &Config::default(), &opts);
         let got: BTreeSet<String> = findings.iter().map(|f| f.rule_id.clone()).collect();
         let want: BTreeSet<String> = case.expect.iter().cloned().collect();
 

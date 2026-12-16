@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use crate::finding::{Finding, Severity};
 use crate::rules::common::{display_len, looks_like_question, normalize_ws, question_word, Doc};
 use crate::site::Resources;
+use crate::AuditOptions;
 
 /// Rule id prefix for this family.
 pub const FAMILY: &str = "aeo";
@@ -144,14 +145,28 @@ pub const ROBOTS_GOVERNED_CRAWLERS: &[AiCrawler] = &[
 ];
 
 /// Run every AEO/GEO rule.
-pub fn run(doc: &Doc, resources: &Resources) -> Vec<Finding> {
+///
+/// The `opts` carry the question the user asked and the outcome of the link
+/// check the caller ran. Both are absent in the common case, and the rules
+/// that read them stay quiet.
+pub fn run(doc: &Doc, resources: &Resources, opts: &AuditOptions) -> Vec<Finding> {
     let mut findings = Vec::new();
     findings.extend(ai_crawler_rule(resources));
     findings.extend(llms_txt_rule(resources));
     findings.extend(json_ld_rule(doc));
     findings.extend(ai_friendly_rule(doc));
+    findings.extend(answer_first_rule(doc));
+    findings.extend(llms_link_rule(resources, opts));
+    findings.extend(llms_full_txt_rule(resources));
+    findings.extend(query_coverage_rule(doc, opts));
     findings
 }
+
+/// 标题里有多少个词就算"标题本身就是一句结论"。
+///
+/// 品牌名（"AEOLint"）一个词,不算;一句话的标题算 —— 那种页面不需要再拿
+/// 首段重复一遍结论（见 skills/site-design:"在标题就把话讲明白"）。
+pub const CONCLUSION_IN_H1_WORDS: usize = 8;
 
 /// AEO-01 — AI crawlers must not be blocked in robots.txt.
 ///
@@ -164,12 +179,6 @@ pub fn run(doc: &Doc, resources: &Resources) -> Vec<Finding> {
 /// - **user-triggered** crawlers are not reported here at all: they do not
 ///   read robots.txt, so a rule about them would be advice you cannot act
 ///   on in that file.
-/// 标题里有多少个词就算"标题本身就是一句结论"。
-///
-/// 品牌名（"AEOLint"）一个词,不算;一句话的标题算 —— 那种页面不需要再拿
-/// 首段重复一遍结论（见 skills/site-design:"在标题就把话讲明白"）。
-pub const CONCLUSION_IN_H1_WORDS: usize = 8;
-
 pub fn ai_crawler_rule(resources: &Resources) -> Vec<Finding> {
     let mut out = Vec::new();
     // "Present" means the body came back **and** it is not an HTML error
@@ -782,4 +791,322 @@ pub fn ai_friendly_rule(doc: &Doc) -> Vec<Finding> {
     }
 
     out
+}
+
+// ---------------------------------------------------------------------------
+// AEO-05: answer-first — every section leads with its answer
+// ---------------------------------------------------------------------------
+
+/// How many siblings after a heading we are willing to walk.
+///
+/// The paragraph that answers a heading is normally the very next element.
+/// The budget exists for the pathological case — a heading followed by a
+/// hundred `<div>`s — so that the rule costs a bounded amount of work. It is
+/// deliberately generous: eight steps covers a heading, a spacer, a wrapper
+/// and a paragraph without letting the walk run away.
+pub const ANSWER_FIRST_MAX_STEPS: usize = 8;
+
+/// How many words an answer paragraph may have and still count as a
+/// one-sentence answer.
+///
+/// Sixty words is roughly two sentences of English. An answer paragraph
+/// longer than that is a section, not an answer — the reader (or the answer
+/// engine) has to do the work of finding the point inside it.
+pub const ANSWER_FIRST_MAX_WORDS: usize = 60;
+
+/// AEO-05 — every `<h2>` / `<h3>` must be followed by a direct answer.
+///
+/// The check is purely structural: the heading must be followed by a
+/// paragraph, and that paragraph must be short enough to be a direct answer.
+/// This is the per-section version of `aeo/tldr-missing` — that rule looks
+/// at the page's opening, this one looks at every section.
+///
+/// It is **info**, not warning: a section that buries its answer is a
+/// style problem, not a technical fault. The page still ranks and still
+/// gets quoted — just less often.
+pub fn answer_first_rule(doc: &Doc) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (heading, paragraph) in doc.answer_first_pairs(ANSWER_FIRST_MAX_STEPS) {
+        match paragraph {
+            None => out.push(
+                Finding::new(
+                    "aeo/answer-first-missing",
+                    FAMILY,
+                    Severity::Info,
+                    format!("The section `{heading}` has no answer paragraph after it."),
+                    "Give this section a one-sentence answer right under the heading, then expand on it.",
+                )
+                .with_example(format!(
+                    "<h2>{heading}</h2>\n<p>One sentence that answers the heading, in 60 words or fewer.</p>"
+                ))
+                .with_location(format!("h2, h3: {heading}")),
+            ),
+            Some(text) => {
+                let words = text.split_whitespace().count();
+                if words > ANSWER_FIRST_MAX_WORDS {
+                    out.push(
+                        Finding::new(
+                            "aeo/answer-first-missing",
+                            FAMILY,
+                            Severity::Info,
+                            format!(
+                                "The paragraph after `{heading}` is {words} words long, so it is a section rather than a direct answer."
+                            ),
+                            "Lead this section with an answer of 60 words or fewer, then keep the detail below it.",
+                        )
+                        .with_example(format!(
+                            "<h2>{heading}</h2>\n<p>The direct answer, in 60 words or fewer.</p>\n<p>The detail, below.</p>"
+                        ))
+                        .with_location(format!("h2, h3: {heading}")),
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// AEO-06: the links in llms.txt must open
+// ---------------------------------------------------------------------------
+
+/// AEO-06 — the links in llms.txt must actually open.
+///
+/// The engine does **not** fetch anything: whether a link works is a fact
+/// about the network, and the engine is not allowed to go and look. The
+/// caller fetches and passes the outcome in as `opts.link_status`.
+///
+/// The absence of an entry means **"not checked"**, not "unreachable". Only
+/// a link the caller actually looked up and found broken is reported —
+/// reporting an unchecked link as broken would be a lie about a fact the
+/// engine does not have.
+pub fn llms_link_rule(resources: &Resources, opts: &AuditOptions) -> Vec<Finding> {
+    let mut out = Vec::new();
+    // No status map at all: nothing was checked, so there is nothing to say.
+    let Some(statuses) = &opts.link_status else { return out };
+    // Without an llms.txt there are no links to check.
+    let Some(llms) = resources.llms_txt.as_deref() else { return out };
+    if !resources.has_llms_content() {
+        return out;
+    }
+
+    for url in crate::llms::extract_llms_links(llms) {
+        // Not in the map: the caller did not check this one.
+        let Some(&status) = statuses.get(&url) else { continue };
+        if (200..300).contains(&status) {
+            continue;
+        }
+        out.push(
+            Finding::new(
+                "aeo/llms-txt-link-unreachable",
+                FAMILY,
+                Severity::Warning,
+                format!("The link {url} in /llms.txt did not open (HTTP {status})."),
+                "Fix or remove the link — an llms.txt that points at a dead page promises the reader something the site cannot deliver.",
+            )
+            .with_location(format!("/llms.txt ({url})")),
+        );
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// AEO-07: llms-full.txt
+// ---------------------------------------------------------------------------
+
+/// AEO-07 — llms-full.txt is the full version of llms.txt.
+///
+/// Two rules, and they are deliberately different in severity:
+///
+/// - **missing** is **info**: llms-full.txt is an optional file, and the
+///   29-site audit found no correlation between having any llms.txt and
+///   being cited by AI. Its absence is a fact about the site, not a defect.
+/// - **empty** is a **warning**: the file is there, so the site has decided
+///   to offer it, and it delivers nothing.
+///
+/// The rules for llms-full.txt are **subordinate** to llms.txt: llms-full.txt
+/// is the complete version of llms.txt, so a site with no llms.txt has no
+/// llms-full.txt to complain about. In that case only the llms.txt rule
+/// fires — reporting "llms-full.txt is missing" on top of "llms.txt is
+/// missing" would be the same fact said twice.
+pub fn llms_full_txt_rule(resources: &Resources) -> Vec<Finding> {
+    let mut out = Vec::new();
+    // llms.txt is the parent: without it, llms-full.txt has nothing to be
+    // the full version of.
+    if !resources.has_llms_content() {
+        return out;
+    }
+
+    match resources.llms_full_txt.as_deref() {
+        None => out.push(
+            Finding::new(
+                "aeo/llms-full-txt-missing",
+                FAMILY,
+                Severity::Info,
+                "/llms-full.txt is missing.",
+                "Optional: publish an /llms-full.txt with the whole site as plain text, for agents that want everything rather than a map.",
+            )
+            .with_location("/llms-full.txt"),
+        ),
+        Some(body) => {
+            if body.trim().is_empty() {
+                out.push(
+                    Finding::new(
+                        "aeo/llms-full-txt-empty",
+                        FAMILY,
+                        Severity::Warning,
+                        "/llms-full.txt is empty.",
+                        "Fill /llms-full.txt with the full text of the site, or remove it — an empty file is worse than no file.",
+                    )
+                    .with_location("/llms-full.txt"),
+                );
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// AEO-08: does the page cover the question?
+// ---------------------------------------------------------------------------
+
+/// The words that carry no meaning in a question.
+///
+/// A question is mostly function words: "what", "is", "the", "how". They
+/// are dropped because a page that never says "the" has not failed to
+/// cover a question.
+pub const QUERY_STOP_WORDS: &[&str] = &[
+    // English
+    "the", "a", "an", "of", "to", "for", "is", "are", "was", "were", "be", "been", "in", "on",
+    "at", "by", "with", "and", "or", "but", "if", "then", "than", "that", "this", "these",
+    "those", "it", "its", "as", "from", "about", "into", "over", "after", "before", "between",
+    "do", "does", "did", "can", "could", "will", "would", "shall", "should", "may", "might",
+    "must", "have", "has", "had", "what", "which", "who", "whom", "whose", "when", "where",
+    "why", "how", "there", "here", "i", "you", "we", "they", "he", "she", "me", "him", "her",
+    "us", "them", "my", "your", "our", "their", "so", "not", "no", "yes", "any", "some",
+    "each", "more", "most", "other", "such", "only", "own", "same", "too", "very", "just",
+    // Chinese — the question particles and the pronouns.
+    "的", "了", "吗", "呢", "吧", "啊", "呀", "哦", "嘛", "和", "与", "或", "在", "是", "有",
+    "我", "你", "他", "她", "它", "们", "这", "那", "哪", "什么", "怎", "怎", "么", "为",
+    "什", "么", "怎", "样", "如", "何", "哪", "里", "多", "少", "个", "上", "下", "中",
+];
+
+/// AEO-08 — the page must cover the question the user asked.
+///
+/// This is a **lexical** check, not a semantic one: the engine looks for the
+/// question's words in the page's title, its headings and its body text. It
+/// does not call an LLM and it does not pretend to understand the page.
+///
+/// The severity is **warning** because the answer to "does this page cover
+/// the question" is exactly what an answer engine needs, and a page that
+/// misses the question's vocabulary is likely to miss the question.
+///
+/// The rule stays silent when it has nothing to go on:
+/// - no `query`, so there is no question to cover;
+/// - fewer than two content words in the query — "what" or "pricing" on its
+///   own says too little to judge coverage by.
+pub fn query_coverage_rule(doc: &Doc, opts: &AuditOptions) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let Some(query) = opts.query.as_deref() else { return out };
+
+    let terms = query_terms(query);
+    if terms.len() < 2 {
+        // Too short to say anything about coverage.
+        return out;
+    }
+
+    // The places a term can hide. The title and the headings are listed
+    // separately from the body, because "all the terms are in the headings"
+    // is a stronger signal than "they are somewhere in the text".
+    let title_text = doc.title().unwrap_or_default();
+    let heading_text = doc
+        .select("h1, h2, h3")
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body_text = doc.visible_text();
+
+    let title_lower = title_text.to_lowercase();
+    let heading_lower = heading_text.to_lowercase();
+    let body_lower = body_text.to_lowercase();
+
+    let mut in_title: Vec<&str> = Vec::new();
+    let mut in_headings: Vec<&str> = Vec::new();
+    let mut in_body: Vec<&str> = Vec::new();
+    let mut missing: Vec<&str> = Vec::new();
+
+    for term in &terms {
+        if title_lower.contains(term) {
+            in_title.push(term);
+        } else if heading_lower.contains(term) {
+            in_headings.push(term);
+        } else if body_lower.contains(term) {
+            in_body.push(term);
+        } else {
+            missing.push(term);
+        }
+    }
+
+    if missing.is_empty() {
+        // Every term is somewhere in the page. Nothing to report.
+        return out;
+    }
+
+    // All the terms in the title is the best possible coverage: the page
+    // says up front that it is about the question.
+    if in_title.len() == terms.len() {
+        return out;
+    }
+
+    // Say where the terms that *are* present were found, so the reader can
+    // see how far off the page is.
+    let mut where_found: Vec<String> = Vec::new();
+    if !in_title.is_empty() {
+        where_found.push(format!("title ({})", in_title.join(", ")));
+    }
+    if !in_headings.is_empty() {
+        where_found.push(format!("headings ({})", in_headings.join(", ")));
+    }
+    if !in_body.is_empty() {
+        where_found.push(format!("body ({})", in_body.join(", ")));
+    }
+    let found = if where_found.is_empty() {
+        "nowhere on the page".to_string()
+    } else {
+        where_found.join("; ")
+    };
+
+    out.push(
+        Finding::new(
+            "aeo/query-coverage-missing",
+            FAMILY,
+            Severity::Warning,
+            format!(
+                "The page does not cover the question: {} missing. The terms that are present are in {found}.",
+                missing.join(", ")
+            ),
+            "Put this question's keywords in the title or in one of the section headings, and answer it there.",
+        )
+        .with_example(format!(
+            "<h2>{}</h2>\n<p>The direct answer to the question.</p>",
+            title_text
+        ))
+        .with_location(format!("query: {query}")),
+    );
+    out
+}
+
+/// The content words of a query.
+///
+/// Split on whitespace, drop the stop words, lower-case the rest. Both
+/// engines do the same thing, so the same query produces the same terms on
+/// both sides.
+pub fn query_terms(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(|w| w.trim().to_lowercase())
+        .filter(|w| !w.is_empty())
+        .filter(|w| !QUERY_STOP_WORDS.contains(&w.as_str()))
+        .collect()
 }
