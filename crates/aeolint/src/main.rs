@@ -33,6 +33,13 @@ enum Command {
         /// Emit a machine-readable JSON report.
         #[arg(long)]
         json: bool,
+        /// Emit a Markdown report brief, written for an agent to act on.
+        ///
+        /// The brief can be pasted straight into another agent session:
+        /// every finding carries its fix, its location and an example.
+        /// Cannot be combined with --json.
+        #[arg(long, conflicts_with = "json")]
+        markdown: bool,
         /// Path to aeolint.config.json / aeolint.config.toml.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -72,7 +79,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::Check { target, preset, json, config, fail_under } => {
+        Command::Check { target, preset, json, markdown, config, fail_under } => {
             let preset = Preset::parse(&preset)?;
 
             // Determine where to search for a config file.
@@ -108,6 +115,11 @@ fn main() -> Result<()> {
                     "{}",
                     serde_json::to_string_pretty(&report)
                         .map_err(|e| anyhow::anyhow!("cannot serialize report: {e}"))?
+                );
+            } else if markdown {
+                print!(
+                    "{}",
+                    aeolint::report::render_markdown(&report, aeolint::rules::rules_for_preset(preset))
                 );
             } else {
                 print!("{}", aeolint::report::render_terminal(&report));

@@ -28,8 +28,58 @@ pub fn audit(target: Target, preset: Preset, config: &Config) -> anyhow::Result<
     let score = score::score(&findings);
     let target_label = match &site.target {
         Target::Url(u) => u.clone(),
-        Target::Path(p) => p.display().to_string(),
+        // A local directory is reported by its absolute path: a relative
+        // path only means something relative to the shell that ran the
+        // command, and a report gets read elsewhere. The TypeScript CLI
+        // resolves the same way, so the two agree.
+        Target::Path(p) => absolute_label(p),
     };
     let response = report::response_info(&site.page);
     Ok(JsonReport::new(target_label, preset.as_str(), &score, response, findings))
+}
+
+/// The absolute path of a local target.
+///
+/// Lexical, not physical: `.` and `..` are resolved, but symlinks are
+/// left alone. That is what `path.resolve` does in the TypeScript CLI, and
+/// the two have to agree — on macOS `/tmp` is a symlink to `/private/tmp`,
+/// and a physical resolution would report a path the other CLI never
+/// shows.
+///
+/// Falls back to the path as given when it cannot be made absolute — the
+/// audit already succeeded, so the path exists; this is only about
+/// presentation.
+fn absolute_label(path: &std::path::Path) -> String {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(path),
+            Err(_) => return path.display().to_string(),
+        }
+    };
+    normalize(&joined).display().to_string()
+}
+
+/// Resolve `.` and `..` in a path, lexically.
+///
+/// `std::fs::canonicalize` would do this too, but it also resolves
+/// symlinks — which is exactly what we must not do here.
+fn normalize(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Only pop a real directory name: `..` at the root stays.
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }

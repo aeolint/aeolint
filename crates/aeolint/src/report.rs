@@ -149,6 +149,106 @@ pub fn render_terminal(report: &JsonReport) -> String {
     out
 }
 
+/// Render the Markdown report (`--markdown`).
+///
+/// This is the **agent-facing** report: the whole point is that somebody
+/// can paste the output into their own agent session and have it act on the
+/// findings without re-reading the JSON.
+///
+/// The format is fixed and mirrored byte for byte by the TypeScript CLI
+/// (`src/report.js` in `aeolint/cli`). Two implementations, one product —
+/// the same audit must read the same to a machine and to a human.
+///
+/// The shape:
+///
+/// ```text
+/// # AEOLint report — <target>
+///
+/// Score 88/100 (B) · 16 of 31 rules fired · Errors 3 · Warnings 4 · Infos 9
+///
+/// ## Errors (3)
+///
+/// - **seo/description-missing** — The page has no meta description.
+///   - Fix: Add a <meta name="description"> of 50-160 characters.
+///   - Location: head > meta[name=description]
+///   - Example: <meta name="description" content="...">
+/// ```
+///
+/// The optional `Fix` / `Location` / `Example` lines are omitted entirely
+/// when the finding has no such value — a line saying `none` is noise, and
+/// an agent reading the brief should not have to special-case it.
+pub fn render_markdown(report: &JsonReport, rules_total: usize) -> String {
+    let mut out = String::new();
+
+    out.push_str(&format!("# AEOLint report — {}\n\n", report.target));
+    out.push_str(&format!(
+        "Score {}/100 ({}) · {} of {} rules fired · Errors {} · Warnings {} · Infos {}\n",
+        report.score,
+        report.grade,
+        report.summary.total,
+        rules_total,
+        report.summary.errors,
+        report.summary.warnings,
+        report.summary.infos,
+    ));
+
+    for severity in [Severity::Error, Severity::Warning, Severity::Info] {
+        let group: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.severity == severity)
+            .collect();
+        if group.is_empty() {
+            continue;
+        }
+        out.push_str(&format!(
+            "\n## {} ({})\n\n",
+            severity_plural(severity),
+            group.len()
+        ));
+        for f in group {
+            out.push_str(&format!("- **{}** — {}\n", f.rule_id, f.message));
+            if !f.suggestion.is_empty() {
+                out.push_str(&format!("  - Fix: {}\n", f.suggestion));
+            }
+            if let Some(loc) = &f.location {
+                out.push_str(&format!("  - Location: {}\n", loc));
+            }
+            if let Some(example) = &f.example {
+                out.push_str(&format!("  - Example: {}\n", one_line(example)));
+            }
+        }
+    }
+
+    out
+}
+
+/// Collapse a multi-line example into a single line.
+///
+/// The Markdown report gives every detail exactly one line, so an example
+/// that spans several lines (a block of meta tags, say) has to fit on one.
+/// Newlines become the two characters `\n` — a literal escape, not a real
+/// break — so the original structure is still recoverable by whoever reads
+/// it. The TypeScript side does the same thing, character for character.
+fn one_line(text: &str) -> String {
+    // A Windows line ending is one break, not two — so it is folded first,
+    // and the leftover lone breaks go in one pass.
+    text.replace("\r\n", "\n").replace(['\n', '\r'], "\\n")
+}
+
+/// The section heading for a severity: `Errors`, `Warnings`, `Infos`.
+///
+/// The Markdown report uses the plural form as the section title, because
+/// the heading introduces a list of things. The terminal report uses the
+/// singular (`Error (3):`) because it is a label on a count.
+fn severity_plural(s: Severity) -> &'static str {
+    match s {
+        Severity::Error => "Errors",
+        Severity::Warning => "Warnings",
+        Severity::Info => "Infos",
+    }
+}
+
 /// Capitalize a severity name for display.
 fn title_case(s: Severity) -> String {
     let raw = s.as_str();
