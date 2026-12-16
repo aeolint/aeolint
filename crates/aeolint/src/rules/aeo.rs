@@ -164,6 +164,12 @@ pub fn run(doc: &Doc, resources: &Resources) -> Vec<Finding> {
 /// - **user-triggered** crawlers are not reported here at all: they do not
 ///   read robots.txt, so a rule about them would be advice you cannot act
 ///   on in that file.
+/// 标题里有多少个词就算"标题本身就是一句结论"。
+///
+/// 品牌名（"AEOLint"）一个词,不算;一句话的标题算 —— 那种页面不需要再拿
+/// 首段重复一遍结论（见 skills/site-design:"在标题就把话讲明白"）。
+pub const CONCLUSION_IN_H1_WORDS: usize = 8;
+
 pub fn ai_crawler_rule(resources: &Resources) -> Vec<Finding> {
     let mut out = Vec::new();
     // "Present" means the body came back **and** it is not an HTML error
@@ -703,7 +709,22 @@ pub fn ai_friendly_rule(doc: &Doc) -> Vec<Finding> {
         );
     }
 
-    // 3. First paragraph should lead with the conclusion (TL;DR).
+    // 3. 页面要在开头给结论 —— 结论可以放在**标题**里,也可以放在首段里。
+    //
+    // 标题给结论是我们站的规矩(skills/site-design:"在标题就把话讲明白"):
+    // 一个只有品牌名的标题("AEOLint")不算,一句话的标题算。
+    // 所以先看标题 —— 标题本身是结论,这一条就过了,不用再要求首段重复一遍。
+    let h1_words = doc
+        .select("h1")
+        .into_iter()
+        .map(|(t, _)| t)
+        .find(|t| !t.trim().is_empty())
+        .map(|t| normalize_ws(&t).split_whitespace().count())
+        .unwrap_or(0);
+    if h1_words >= CONCLUSION_IN_H1_WORDS {
+        return out;
+    }
+
     let first_paragraph = doc
         .select("p")
         .into_iter()
