@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 use crate::finding::{Finding, Severity};
+use crate::page::PageInfo;
 use crate::score::Score;
 use crate::site::Page;
 
@@ -24,6 +25,8 @@ pub struct JsonReport {
     pub summary: Summary,
     /// The response the audit was run against.
     pub response: ResponseInfo,
+    /// What page was audited — the basics of the document itself.
+    pub page: PageInfo,
     /// All findings.
     pub findings: Vec<Finding>,
 }
@@ -56,6 +59,7 @@ impl JsonReport {
         preset: &str,
         score: &Score,
         response: ResponseInfo,
+        page: PageInfo,
         findings: Vec<Finding>,
     ) -> Self {
         Self {
@@ -71,6 +75,7 @@ impl JsonReport {
                 total: findings.len(),
             },
             response,
+            page,
             findings,
         }
     }

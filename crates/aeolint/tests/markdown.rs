@@ -10,6 +10,7 @@
 //! `aeolint/cli/test/cli.test.js`; the expected strings are the same.
 
 use aeolint::finding::{Finding, Preset, Severity};
+use aeolint::page::PageInfo;
 use aeolint::report::{render_markdown, JsonReport, ResponseInfo, Summary};
 use aeolint::rules::rules_for_preset;
 
@@ -30,6 +31,25 @@ fn report() -> JsonReport {
         response: ResponseInfo {
             status: 200,
             headers: Default::default(),
+        },
+        page: PageInfo {
+            url: "https://example.com".to_string(),
+            status: 200,
+            title: Some("Example page".to_string()),
+            description: None,
+            canonical: None,
+            h1: vec!["Example heading".to_string()],
+            lang: None,
+            site_name: None,
+            robots_meta: None,
+            indexable: true,
+            content_type: None,
+            og_title: None,
+            og_description: None,
+            og_image: None,
+            twitter_card: None,
+            hreflang: Vec::new(),
+            words: 42,
         },
         findings: vec![
             Finding::new(

@@ -7,6 +7,7 @@
 
 pub mod config;
 pub mod finding;
+pub mod page;
 pub mod report;
 pub mod rules;
 pub mod score;
@@ -14,6 +15,7 @@ pub mod site;
 
 pub use config::Config;
 pub use finding::{Finding, Preset, Severity};
+pub use page::{page_info, PageInfo};
 pub use report::JsonReport;
 pub use score::Score;
 pub use site::{Site, Target};
@@ -24,6 +26,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Audit a site and return the JSON report.
 pub fn audit(target: Target, preset: Preset, config: &Config) -> anyhow::Result<JsonReport> {
     let site = Site::load(target)?;
+    let doc = rules::common::Doc::new(&site.page.html);
     let findings = rules::run_all(&site, preset, config);
     let score = score::score(&findings);
     let target_label = match &site.target {
@@ -35,7 +38,15 @@ pub fn audit(target: Target, preset: Preset, config: &Config) -> anyhow::Result<
         Target::Path(p) => absolute_label(p),
     };
     let response = report::response_info(&site.page);
-    Ok(JsonReport::new(target_label, preset.as_str(), &score, response, findings))
+    let page_info = page::page_info(&doc, &site);
+    Ok(JsonReport::new(
+        target_label,
+        preset.as_str(),
+        &score,
+        response,
+        page_info,
+        findings,
+    ))
 }
 
 /// The absolute path of a local target.
