@@ -8,6 +8,7 @@
 pub mod config;
 pub mod crawl;
 pub mod site_map;
+pub mod deflate;
 pub mod finding;
 pub mod links;
 pub mod llms;
@@ -15,6 +16,7 @@ pub mod page;
 pub mod report;
 pub mod rules;
 pub mod score;
+pub mod share;
 pub mod site;
 
 pub use config::Config;
@@ -132,6 +134,52 @@ pub fn audit_crawl(
         checked: rules::site_rules_count(),
         fired,
     }))
+}
+
+/// The absolute path of a local target.
+///
+/// Lexical, not physical: `.` and `..` are resolved, but symlinks are
+/// left alone. That is what `path.resolve` does in the TypeScript CLI, and
+/// the two have to agree — on macOS `/tmp` is a symlink to `/private/tmp`,
+/// and a physical resolution would report a path the other CLI never
+/// shows.
+///
+/// Falls back to the path as given when it cannot be made absolute — the
+/// audit already succeeded, so the path exists; this is only about
+/// presentation.
+fn absolute_label(path: &std::path::Path) -> String {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(path),
+            Err(_) => return path.display().to_string(),
+        }
+    };
+    normalize(&joined).display().to_string()
+}
+
+/// Resolve `.` and `..` in a path, lexically.
+///
+/// `std::fs::canonicalize` would do this too, but it also resolves
+/// symlinks — which is exactly what we must not do here.
+fn normalize(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Only pop a real directory name: `..` at the root stays.
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// The absolute path of a local target.

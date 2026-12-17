@@ -75,6 +75,7 @@ site-level consistency rules:
 aeolint scan https://example.com
 ```
 
+>>>>>>> 7bad866 (--share 平链接：落袋保命（暂缓中，未接回 main）)
 Write a starter configuration file:
 
 ```bash
@@ -350,9 +351,14 @@ Score 88/100 (B) · 16 of 34 rules fired · Errors 3 · Warnings 4 · Infos 9
 ## Errors (3)
 
 - **seo/description-missing** — The page has no meta description.
+<<<<<<< HEAD
   - Fix: Add a <meta name="description"> that summarizes the page. When it is missing, Google takes the snippet from the page content, usually the first paragraph, which may not be the sentence you want.
   - Location: head > meta[name=description]
   - Example: <meta name="description" content="A concise summary of this page, in one or two sentences.">
+=======
+  - Fix: Add a <meta name="description"> of 50-160 characters.
+  - Location: head > meta[name=description]
+  - Example: <meta name="description" content="A concise 50-160 character summary of this page.">
 ```
 
 The findings are grouped by severity — errors first, then warnings, then

@@ -96,6 +96,14 @@ enum Command {
         /// Write the crawled site map to this file (site.json).
         #[arg(long)]
         save_site: Option<PathBuf>,
+        /// Print a share link with the report in it.
+        ///
+        /// The report is compressed into the URL itself — no server, no
+        /// expiry, the same link on every machine. A real report makes a
+        /// link of roughly 1 KB; past 3000 characters the CLI says so and
+        /// points at the web app, which stores a snapshot instead.
+        #[arg(long)]
+        share: bool,
         /// Path to aeolint.config.json / aeolint.config.toml.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -146,6 +154,7 @@ fn main() -> Result<()> {
             check_links,
             link_status,
         } => {
+        Command::Check { target, preset, json, markdown, share, config, fail_under } => {
             let preset = Preset::parse(&preset)?;
 
             // Determine where to search for a config file.
@@ -200,6 +209,12 @@ fn main() -> Result<()> {
                 );
             } else {
                 print!("{}", aeolint::report::render_terminal(&report));
+            }
+
+            // The share link goes after the report, so `--markdown --share`
+            // reads as "the brief, then the link to it".
+            if share {
+                print_share_link(&report, preset);
             }
 
             // Exit code: non-zero when there are errors, or the score is below
@@ -348,4 +363,55 @@ fn link_statuses(
     }
 
     Ok(statuses)
+/// Print the share link for a report.
+///
+/// The link carries the report itself, so there is nothing to store and
+/// nothing to expire. But a link has to survive being pasted into a chat
+/// client or an issue tracker, and very long ones get mangled — so past
+/// `MAX_LINK_LENGTH` we say so and point at the web app, which stores a
+/// snapshot and hands back a short link (30 days).
+fn print_share_link(report: &aeolint::JsonReport, preset: aeolint::Preset) {
+    use aeolint::share::{build_share_link, MAX_LINK_LENGTH};
+
+    let rules_total = aeolint::rules::rules_for_preset(preset);
+    let link = match build_share_link(report, rules_total, rules_total) {
+        Ok(link) => link,
+        Err(e) => {
+            eprintln!("cannot build the share link: {e}");
+            return;
+        }
+    };
+
+    if link.length > MAX_LINK_LENGTH {
+        println!(
+            "\nShare link: too long ({} characters, the limit is {MAX_LINK_LENGTH}).",
+            link.length
+        );
+        println!("Run the audit on the web app to get a short link instead:");
+        println!(
+            "  https://www.x-cmd.com/aeolint/?url={}",
+            url_encode(&report.target)
+        );
+        return;
+    }
+
+    println!("\nShare link ({} characters):", link.length);
+    println!("{}", link.url);
+}
+
+/// Percent-encode a URL for a query string.
+///
+/// Only the characters that actually matter are escaped — the target is a
+/// URL, so its own `:` and `/` are fine and stay readable.
+fn url_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' | b'/' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
