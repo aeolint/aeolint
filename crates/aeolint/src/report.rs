@@ -29,6 +29,25 @@ pub struct JsonReport {
     pub page: PageInfo,
     /// All findings.
     pub findings: Vec<Finding>,
+    /// 站点级扫描的账 —— 单页审计时没有这一块。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<SiteInfo>,
+}
+
+/// 站点级扫描的账。
+///
+/// 为什么要单独一块：站点级规则有**自己的分母**。
+/// 页面级是 39 条，站点级是另外 17 条 —— 混进一个分母，
+/// 「N of M rules fired」就会随扫的是整站还是单页而变意思。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteInfo {
+    /// 抓了多少页。
+    pub pages: usize,
+    /// 站点级规则一共多少条。
+    pub checked: usize,
+    /// 其中命中了多少条。
+    pub fired: usize,
 }
 
 /// What the server said before the body was even read.
@@ -77,7 +96,14 @@ impl JsonReport {
             response,
             page,
             findings,
+            site: None,
         }
+    }
+
+    /// Attach the site-level accounting.
+    pub fn with_site(mut self, info: SiteInfo) -> Self {
+        self.site = Some(info);
+        self
     }
 }
 
@@ -196,6 +222,12 @@ pub fn render_markdown(report: &JsonReport, rules_total: usize) -> String {
         report.summary.warnings,
         report.summary.infos,
     ));
+    if let Some(site) = &report.site {
+        out.push_str(&format!(
+            "Site: {} pages crawled · {} of {} site rules fired\n",
+            site.pages, site.fired, site.checked
+        ));
+    }
 
     for severity in [Severity::Error, Severity::Warning, Severity::Info] {
         let group: Vec<&Finding> = report

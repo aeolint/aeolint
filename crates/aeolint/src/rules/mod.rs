@@ -3,6 +3,7 @@
 pub mod aeo;
 pub mod common;
 pub mod seo;
+pub mod site;
 
 use crate::config::Config;
 use crate::finding::{Finding, Preset};
@@ -79,6 +80,61 @@ pub fn rules_for_preset(preset: Preset) -> usize {
         Preset::Seo => rules_in_family(seo::FAMILY),
         Preset::Aeo => rules_in_family(aeo::FAMILY),
     }
+}
+
+/// The site-level rules, in execution order.
+///
+/// They live in their own registry because they have their own denominator:
+/// a page audit runs 39 rules, a site scan runs those 39 **plus** these.
+/// Mixing them into one list would make "N of M rules fired" mean different
+/// things depending on what was scanned.
+pub const SITE_RULES: &[(&str, &str)] = &[
+    // ---- the internal link graph: reachability, not authority ----
+    ("site/orphan-page", site::FAMILY),
+    ("site/unreachable-page", site::FAMILY),
+    ("site/deep-page", site::FAMILY),
+    ("site/hub-page", site::FAMILY),
+    // ---- the sitemap has to match the site ----
+    ("site/sitemap-noindex", site::FAMILY),
+    ("site/sitemap-dead-url", site::FAMILY),
+    ("site/sitemap-unlisted", site::FAMILY),
+    // ---- per page, but only knowable across the site ----
+    ("site/soft-404", site::FAMILY),
+    ("site/redirect-chain", site::FAMILY),
+    ("site/canonical-invalid-target", site::FAMILY),
+    ("site/canonical-noindex-conflict", site::FAMILY),
+    ("site/hreflang-not-self-referencing", site::FAMILY),
+    ("site/duplicate-title", site::FAMILY),
+    ("site/duplicate-description", site::FAMILY),
+    ("site/url-variant-duplicate", site::FAMILY),
+    ("site/robots-syntax", site::FAMILY),
+];
+
+/// How many site-level rules there are.
+pub fn site_rules_count() -> usize {
+    SITE_RULES.len()
+}
+
+/// Run the site-level rules against a crawled site.
+///
+/// They only run under the `recommended` preset: they need the whole site
+/// as input, and they belong to neither the `seo` nor the `aeo` family.
+pub fn run_site(
+    map: &crate::site_map::SiteMap,
+    preset: Preset,
+    config: &Config,
+) -> Vec<Finding> {
+    if !config.family_enabled(site::FAMILY, preset) {
+        return Vec::new();
+    }
+    let mut findings = site::run(map);
+    findings.retain(|f| config.rule_enabled(&f.rule_id));
+    for f in findings.iter_mut() {
+        if let Some(sev) = config.severity_override(&f.rule_id) {
+            f.severity = sev;
+        }
+    }
+    findings
 }
 
 /// Run the rule set against a site and return all findings.

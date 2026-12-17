@@ -64,6 +64,7 @@ fn report() -> JsonReport {
                 "<meta name=\"description\" content=\"A concise 50-160 character summary of this page.\">",
             ),
         ],
+        site: None,
     }
 }
 

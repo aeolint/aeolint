@@ -6,6 +6,8 @@
 //! can do anything useful with it.
 
 pub mod config;
+pub mod crawl;
+pub mod site_map;
 pub mod finding;
 pub mod links;
 pub mod llms;
@@ -95,6 +97,41 @@ pub fn audit_site(
         page_info,
         findings,
     ))
+}
+
+/// Audit a crawled site: page-level rules on the home page, site-level rules
+/// across the whole site.
+///
+/// The two kinds of findings land in one list and one score — a site with a
+/// broken internal link graph is not "fine" just because its home page is
+/// clean. But the accounting stays apart: the site block carries its own
+/// denominator, so "N of M rules fired" keeps one meaning.
+pub fn audit_crawl(
+    crawl: &crawl::Crawl,
+    preset: Preset,
+    config: &Config,
+    opts: &AuditOptions,
+) -> anyhow::Result<JsonReport> {
+    let mut report = audit_site(&crawl.home, preset, config, opts)?;
+
+    let site_findings = rules::run_site(&crawl.map, preset, config);
+    let fired = site_findings.len();
+    report.findings.extend(site_findings);
+
+    // The score covers everything that fired, so it has to be recomputed.
+    let score = score::score(&report.findings);
+    report.score = score.value;
+    report.grade = score.grade;
+    report.summary.errors = score.errors;
+    report.summary.warnings = score.warnings;
+    report.summary.infos = score.infos;
+    report.summary.total = report.findings.len();
+
+    Ok(report.with_site(report::SiteInfo {
+        pages: crawl.map.pages.len(),
+        checked: rules::site_rules_count(),
+        fired,
+    }))
 }
 
 /// The absolute path of a local target.

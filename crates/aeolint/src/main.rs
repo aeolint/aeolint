@@ -67,6 +67,42 @@ enum Command {
         #[arg(long)]
         link_status: Option<PathBuf>,
     },
+    /// Crawl a site and audit it as a whole: the link graph, the sitemap,
+    /// and the site-level consistency rules.
+    Scan {
+        /// The site URL to crawl.
+        target: String,
+        /// Which rule set to run: recommended, seo, aoe (alias: geo).
+        ///
+        /// The site-level rules only run under `recommended` — they need the
+        /// whole site, and they belong to neither the seo nor the aeo family.
+        #[arg(long, default_value = "recommended")]
+        preset: String,
+        /// Emit a machine-readable JSON report.
+        #[arg(long)]
+        json: bool,
+        /// Emit a Markdown report brief, written for an agent to act on.
+        #[arg(long, conflicts_with = "json")]
+        markdown: bool,
+        /// How many pages to crawl at most.
+        #[arg(long, default_value_t = 50)]
+        max_pages: usize,
+        /// How many pages to fetch at the same time.
+        #[arg(long, default_value_t = 5)]
+        concurrency: usize,
+        /// How many levels to follow from the home page.
+        #[arg(long, default_value_t = 3)]
+        max_depth: usize,
+        /// Write the crawled site map to this file (site.json).
+        #[arg(long)]
+        save_site: Option<PathBuf>,
+        /// Path to aeolint.config.json / aeolint.config.toml.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Exit with code 1 when the score drops below this value.
+        #[arg(long)]
+        fail_under: Option<u8>,
+    },
     /// Write a starter aeolint.config.json into the current directory.
     Init {
         /// Overwrite an existing config file.
@@ -168,6 +204,79 @@ fn main() -> Result<()> {
 
             // Exit code: non-zero when there are errors, or the score is below
             // the configured / requested threshold.
+            let threshold = fail_under.or(cfg.fail_under);
+            if report.summary.errors > 0 {
+                std::process::exit(1);
+            }
+            if let Some(min) = threshold {
+                if report.score < min {
+                    std::process::exit(1);
+                }
+            }
+        }
+        Command::Scan {
+            target,
+            preset,
+            json,
+            markdown,
+            max_pages,
+            concurrency,
+            max_depth,
+            save_site,
+            config,
+            fail_under,
+        } => {
+            let preset = Preset::parse(&preset)?;
+            if !target.starts_with("http://") && !target.starts_with("https://") {
+                anyhow::bail!(
+                    "`{target}` is not a URL — `scan` crawls a site; use `check` for a local build"
+                );
+            }
+
+            let search_start = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let (config_path, cfg) = match Config::discover(config.as_deref(), &search_start)? {
+                Some((p, c)) => (Some(p), c),
+                None => (None, Config::default()),
+            };
+
+            let crawl = aeolint::crawl::crawl(
+                &target,
+                &aeolint::crawl::CrawlOptions {
+                    max_pages,
+                    concurrency,
+                    max_depth,
+                },
+            )?;
+
+            if let Some(path) = &save_site {
+                let json = serde_json::to_string_pretty(&crawl.map)
+                    .map_err(|e| anyhow::anyhow!("cannot serialize the site map: {e}"))?;
+                std::fs::write(path, json)
+                    .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
+                eprintln!("site map: {}", path.display());
+            }
+
+            let report = aeolint::audit_crawl(&crawl, preset, &cfg, &AuditOptions::default())?;
+
+            if let Some(p) = &config_path {
+                eprintln!("config: {}", p.display());
+            }
+
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report)
+                        .map_err(|e| anyhow::anyhow!("cannot serialize report: {e}"))?
+                );
+            } else if markdown {
+                print!(
+                    "{}",
+                    aeolint::report::render_markdown(&report, aeolint::rules::rules_for_preset(preset))
+                );
+            } else {
+                print!("{}", aeolint::report::render_terminal(&report));
+            }
+
             let threshold = fail_under.or(cfg.fail_under);
             if report.summary.errors > 0 {
                 std::process::exit(1);
