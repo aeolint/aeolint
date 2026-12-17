@@ -61,12 +61,22 @@ struct Case {
     /// The response headers, with lowercase keys.
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    /// The crawled site, when the case exercises the site-level rules.
+    /// Same shape the crawl writes to `site.json`.
+    #[serde(default)]
+    site: Option<aeolint::site_map::SiteMap>,
     #[serde(default)]
     expect: Vec<String>,
     /// The expected severity per rule id. When present, the severities are
     /// compared too.
     #[serde(default)]
     severities: BTreeMap<String, String>,
+    /// The expected message per rule id, when the case carries one.
+    ///
+    /// 规则 id 对上、级别对上，消息还是可能不同 ——
+    /// 而消息是用户看到的那句话。两套引擎说的不是同一句话，报告就自相矛盾。
+    #[serde(default)]
+    messages: BTreeMap<String, String>,
 }
 
 fn default_status() -> u16 {
@@ -116,7 +126,11 @@ fn rust_engine_matches_the_shared_corpus() {
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect::<HashMap<String, u16>>()),
         };
 
-        let findings = rules::run_all(&site, Preset::Recommended, &Config::default(), &opts);
+        let mut findings = rules::run_all(&site, Preset::Recommended, &Config::default(), &opts);
+        // 站点级规则：语料给了整站输入才跑
+        if let Some(site_map) = &case.site {
+            findings.extend(rules::run_site(site_map, Preset::Recommended, &Config::default()));
+        }
         let got: BTreeSet<String> = findings.iter().map(|f| f.rule_id.clone()).collect();
         let want: BTreeSet<String> = case.expect.iter().cloned().collect();
 
@@ -125,6 +139,20 @@ fn rust_engine_matches_the_shared_corpus() {
             let missing: Vec<_> = want.difference(&got).collect();
             failures.push(format!("{}\n    多出: {extra:?}\n    缺少: {missing:?}", case.id));
             continue;
+        }
+
+        // 消息对账：语料给了期望消息，就必须逐字一致。
+        for (rule_id, expected) in &case.messages {
+            let Some(f) = findings.iter().find(|f| &f.rule_id == rule_id) else {
+                failures.push(format!("{}\n    {rule_id} 没有命中，消息无从比对", case.id));
+                continue;
+            };
+            if f.message != *expected {
+                failures.push(format!(
+                    "{}\n    {rule_id} 消息不一致：\n      Rust: {}\n      语料: {}",
+                    case.id, f.message, expected
+                ));
+            }
         }
 
         // 级别对账：语料给了期望级别，就必须一致。

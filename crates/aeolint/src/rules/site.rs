@@ -105,8 +105,15 @@ fn link_graph_rules(map: &SiteMap) -> Vec<Finding> {
     let graph = Graph::build(map);
 
     // 孤儿页：没有任何页面链到它
+    //
+    // 同一个键只报一次 —— 同一个页面的两种写法（尾斜杠、www）报两遍是噪音。
+    let mut reported: BTreeSet<String> = BTreeSet::new();
     for page in &map.pages {
-        if graph.inbound.get(&page.url).copied().unwrap_or(0) > 0 {
+        let key = site_key(&page.url);
+        if graph.inbound.get(&key).copied().unwrap_or(0) > 0 {
+            continue;
+        }
+        if !reported.insert(key) {
             continue;
         }
         // llms.txt / robots.txt 这类不是要收录的页面 ——
@@ -131,10 +138,11 @@ fn link_graph_rules(map: &SiteMap) -> Vec<Finding> {
 
     // 够不到的页：有人链它，但那一串都跟首页断开
     for page in &map.pages {
-        if graph.inbound.get(&page.url).copied().unwrap_or(0) == 0 {
+        let key = site_key(&page.url);
+        if graph.inbound.get(&key).copied().unwrap_or(0) == 0 {
             continue; // 孤儿页上面报过了
         }
-        if graph.depth.contains_key(&page.url) {
+        if graph.depth.contains_key(&key) {
             continue; // 从首页走得到
         }
         let url = page.url.as_str();
@@ -154,7 +162,7 @@ fn link_graph_rules(map: &SiteMap) -> Vec<Finding> {
 
     // 深度：从首页点几下才到
     for page in &map.pages {
-        let Some(&depth) = graph.depth.get(&page.url) else {
+        let Some(&depth) = graph.depth.get(&site_key(&page.url)) else {
             continue;
         };
         if depth <= MAX_CLICK_DEPTH {
@@ -179,10 +187,16 @@ fn link_graph_rules(map: &SiteMap) -> Vec<Finding> {
     let hub = graph
         .inbound
         .iter()
-        .filter(|(url, _)| !same_origin(url, &map.home) || site_key(url) != site_key(&map.home))
-        .max_by_key(|(url, count)| (**count, std::cmp::Reverse(url.as_str())))
-        .map(|(url, count)| (url.clone(), *count));
-    if let Some((url, count)) = hub {
+        .filter(|(key, _)| *key != &site_key(&map.home))
+        .max_by_key(|(key, count)| (**count, std::cmp::Reverse(key.as_str())))
+        .map(|(key, count)| (key.clone(), *count));
+    if let Some((key, count)) = hub {
+        let url = map
+            .pages
+            .iter()
+            .find(|p| site_key(&p.url) == key)
+            .map(|p| p.url.clone())
+            .unwrap_or_else(|| key.clone());
         if count >= HUB_MIN_INBOUND {
             out.push(
                 Finding::new(
@@ -582,19 +596,24 @@ fn looks_like_error_page(page: &SitePage) -> bool {
 }
 
 /// 站点的链接图。
+///
+/// **一律按归一化键（`site_key`）记账**，不按原始 URL。
+/// 为什么：`https://example.com/a` 与 `https://example.com/a/` 是同一页，
+/// `www.` 与非 `www.` 也是同一页。按原始 URL 记的话，
+/// 一个链接会只算到其中一种写法上，另一��种就成���"没人链"。
 struct Graph {
-    /// 每页的入链数。
+    /// 每个键的入链数。
     inbound: BTreeMap<String, usize>,
-    /// 每页从首页出发的层数（够不到的页不在这里）。
+    /// 每个键从首页出发的层数（够不到的页不在这里）。
     depth: BTreeMap<String, usize>,
 }
 
 impl Graph {
     fn build(map: &SiteMap) -> Graph {
-        // 页面的键 → 它的 URL
+        // 页面的键 → 它的 URL（同一个键只留第一个写法）
         let mut key_to_url: BTreeMap<String, String> = BTreeMap::new();
         for page in &map.pages {
-            key_to_url.insert(site_key(&page.url), page.url.clone());
+            key_to_url.entry(site_key(&page.url)).or_insert_with(|| page.url.clone());
         }
 
         // 键 → 键 的邻接
@@ -611,7 +630,7 @@ impl Graph {
                     continue; // 自己链自己
                 }
                 adj.entry(from.clone()).or_default().insert(to.clone());
-                *inbound.entry(key_to_url[&to].clone()).or_insert(0) += 1;
+                *inbound.entry(to.clone()).or_insert(0) += 1;
             }
         }
 
@@ -620,15 +639,14 @@ impl Graph {
         let mut depth: BTreeMap<String, usize> = BTreeMap::new();
         if key_to_url.contains_key(&home_key) {
             let mut queue: VecDeque<(String, usize)> = VecDeque::new();
-            depth.insert(key_to_url[&home_key].clone(), 0);
+            depth.insert(home_key.clone(), 0);
             queue.push_back((home_key.clone(), 0));
             while let Some((key, d)) = queue.pop_front() {
                 for next in adj.get(&key).into_iter().flatten() {
-                    let url = &key_to_url[next];
-                    if depth.contains_key(url) {
+                    if depth.contains_key(next) {
                         continue;
                     }
-                    depth.insert(url.clone(), d + 1);
+                    depth.insert(next.clone(), d + 1);
                     queue.push_back((next.clone(), d + 1));
                 }
             }
