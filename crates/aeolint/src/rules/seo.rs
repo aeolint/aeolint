@@ -37,7 +37,18 @@ pub fn run(
     findings
 }
 
-/// SEO-01 — the page needs a `<title>`, and it should be 10-60 characters.
+/// SEO-01 — the page needs a `<title>` that says what the page is about.
+///
+/// There is no character limit to check against. Google's own documentation
+/// says: "While there's no limit on how long a `<title>` element can be, the
+/// title link is truncated in Google Search results as needed, typically to
+/// fit the device width." A hard 10-60 range would be a rule Google does not
+/// have, and a rule that invents a limit teaches the wrong thing.
+///
+/// What is actually wrong is a title that says nothing: too short to carry
+/// the subject, or long enough that the words that distinguish the page get
+/// cut off. The second one is information, not a defect — so it is reported
+/// as info.
 pub fn title_rule(doc: &Doc) -> Vec<Finding> {
     let mut out = Vec::new();
     match doc.title() {
@@ -47,7 +58,7 @@ pub fn title_rule(doc: &Doc) -> Vec<Finding> {
                 FAMILY,
                 Severity::Error,
                 "The page has no <title> element.",
-                "Add a unique <title> of 10-60 characters that describes the page.",
+                "Add a <title> that says what the page is about. Google will make one up from the main heading or the link text, but then you do not control what the result says.",
             )
             .with_example("<title>AEOLint — The all-in-one SEO/AEO/GEO linter</title>")
             .with_location("head > title"),
@@ -61,8 +72,8 @@ pub fn title_rule(doc: &Doc) -> Vec<Finding> {
                         "seo/title-length",
                         FAMILY,
                         Severity::Warning,
-                        format!("The <title> is {len} characters long; 10-60 is recommended."),
-                        format!("Expand the title to at least 10 characters (currently {len})."),
+                        format!("The <title> is {len} characters long, too short to say what the page is about."),
+                        "Write a title that names the subject of the page.",
                     )
                     .with_location(format!("head > title: \"{title}\"")),
                 );
@@ -71,9 +82,9 @@ pub fn title_rule(doc: &Doc) -> Vec<Finding> {
                     Finding::new(
                         "seo/title-length",
                         FAMILY,
-                        Severity::Warning,
-                        format!("The <title> is {len} characters long; 10-60 is recommended."),
-                        format!("Shorten the title to at most 60 characters (currently {len})."),
+                        Severity::Info,
+                        format!("The <title> is {len} characters long."),
+                        "Google publishes no character limit for a title: it truncates the title link to fit the device width. Put the distinguishing words first, and shorten it if it reads badly.",
                     )
                     .with_location(format!("head > title: \"{title}\"")),
                 );
@@ -83,7 +94,13 @@ pub fn title_rule(doc: &Doc) -> Vec<Finding> {
     out
 }
 
-/// SEO-02 — the page needs a meta description, 50-160 characters.
+/// SEO-02 — the page needs a meta description that summarizes it.
+///
+/// Same reasoning as the title: Google publishes no character limit ("the
+/// snippet is truncated in Google Search results as needed"), so there is no
+/// 50-160 range to enforce. A missing description is still worth flagging —
+/// without one, Google picks the snippet from the page content, usually the
+/// first paragraph, which is rarely the sentence you would have chosen.
 pub fn description_rule(doc: &Doc) -> Vec<Finding> {
     let mut out = Vec::new();
     match doc.meta_first("description") {
@@ -93,10 +110,10 @@ pub fn description_rule(doc: &Doc) -> Vec<Finding> {
                 FAMILY,
                 Severity::Error,
                 "The page has no meta description.",
-                "Add a <meta name=\"description\"> of 50-160 characters.",
+                "Add a <meta name=\"description\"> that summarizes the page. When it is missing, Google takes the snippet from the page content, usually the first paragraph, which may not be the sentence you want.",
             )
             .with_example(
-                "<meta name=\"description\" content=\"A concise 50-160 character summary of this page.\">",
+                "<meta name=\"description\" content=\"A concise summary of this page, in one or two sentences.\">",
             )
             .with_location("head > meta[name=description]"),
         ),
@@ -109,8 +126,8 @@ pub fn description_rule(doc: &Doc) -> Vec<Finding> {
                         "seo/description-length",
                         FAMILY,
                         Severity::Warning,
-                        format!("The meta description is {len} characters long; 50-160 is recommended."),
-                        format!("Expand the description to at least 50 characters (currently {len})."),
+                        format!("The meta description is {len} characters long, too short to summarize the page."),
+                        "Write a description that says what the page is about.",
                     )
                     .with_location("head > meta[name=description]"),
                 );
@@ -119,9 +136,9 @@ pub fn description_rule(doc: &Doc) -> Vec<Finding> {
                     Finding::new(
                         "seo/description-length",
                         FAMILY,
-                        Severity::Warning,
-                        format!("The meta description is {len} characters long; 50-160 is recommended."),
-                        format!("Shorten the description to at most 160 characters (currently {len})."),
+                        Severity::Info,
+                        format!("The meta description is {len} characters long."),
+                        "Google publishes no character limit for a description: it truncates the snippet to fit the device width. Put the important part first.",
                     )
                     .with_location("head > meta[name=description]"),
                 );
@@ -140,7 +157,7 @@ pub fn h1_rule(doc: &Doc) -> Vec<Finding> {
             FAMILY,
             Severity::Error,
             "The page has no <h1> element.",
-            "Add exactly one <h1> that states the page's main subject.",
+            "Add one <h1> that states the page's main subject. Google can fall back to other headings or link text, but a clear main heading is what it uses for the title link.",
         )
         .with_example("<h1>What is AEO (Answer Engine Optimization)?</h1>")
         .with_location("body > h1")],
@@ -149,8 +166,8 @@ pub fn h1_rule(doc: &Doc) -> Vec<Finding> {
             "seo/h1-multiple",
             FAMILY,
             Severity::Warning,
-            format!("The page has {n} <h1> elements; exactly one is recommended."),
-            "Keep a single <h1> and demote the other headings to <h2>.",
+            format!("The page has {n} <h1> elements."),
+            "Google does not penalize this, but it picks one heading for the title link when it cannot tell which is the main title. Keep one clear <h1> and demote the rest to <h2>.",
         )
         .with_location("body > h1")],
     }
@@ -190,7 +207,11 @@ pub fn heading_order_rule(doc: &Doc) -> Vec<Finding> {
                     format!(
                         "Heading level jumps from h{prev} to h{cur} (\"{prev_text}\" -> \"{cur_text}\")."
                     ),
-                    format!("Use h{} after h{} instead of skipping a level.", prev + 1, prev),
+                    format!(
+                        "Use h{} after h{} instead of skipping a level. This is about semantics and screen readers: Google states that heading order does not affect its ranking.",
+                        prev + 1,
+                        prev
+                    ),
                 )
                 .with_location("body headings"),
             );

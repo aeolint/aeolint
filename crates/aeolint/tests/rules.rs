@@ -485,34 +485,37 @@ fn invalid_jsonld_is_flagged() {
 }
 
 #[test]
-fn valid_faqpage_jsonld_is_not_flagged() {
+fn valid_article_jsonld_is_not_flagged() {
     let d = doc(
         r#"<html><head>
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What is AEO?"}]}
+{"@context":"https://schema.org","@type":"Article","headline":"What is AEO?"}
 </script>
 </head><body></body></html>"#,
     );
     let findings = aeo::json_ld_rule(&d);
     assert!(
         findings.is_empty(),
-        "valid FAQPage JSON-LD must not be flagged: {findings:?}"
+        "JSON-LD of a type Google still documents must not be flagged: {findings:?}"
     );
 }
 
 #[test]
-fn jsonld_with_unimportant_type_is_flagged() {
+fn jsonld_with_retired_type_is_flagged() {
+    // FAQ rich results stopped appearing in Google Search on May 7, 2026.
+    // The markup is still valid and still parsed, so the rule only reports it
+    // as info — it never tells anyone to delete it.
     let d = doc(
         r#"<html><head>
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"BreadcrumbList"}
+{"@context":"https://schema.org","@type":"FAQPage"}
 </script>
 </head><body></body></html>"#,
     );
     let findings = aeo::json_ld_rule(&d);
     assert!(
         has_rule(&findings, "aeo/jsonld-type-suboptimal"),
-        "an unimportant schema type must be reported: {findings:?}"
+        "a retired schema type must be reported: {findings:?}"
     );
 }
 

@@ -109,12 +109,12 @@ aeolint init
 | Rule ID | Severity | What it checks |
 |---|---|---|
 | `seo/title-missing` | Error | A `<title>` element exists. |
-| `seo/title-length` | Warning | The title is 10–60 characters. |
+| `seo/title-length` | Warning / Info | The title says what the page is about — too short is a warning, unusually long is info. Google publishes no character limit. |
 | `seo/description-missing` | Error | A `<meta name="description">` exists. |
-| `seo/description-length` | Warning | The description is 50–160 characters. |
+| `seo/description-length` | Warning / Info | The description summarizes the page — too short is a warning, unusually long is info. Google publishes no character limit. |
 | `seo/h1-missing` | Error | The page has an `<h1>`. |
-| `seo/h1-multiple` | Warning | The page has exactly one `<h1>`. |
-| `seo/heading-order` | Warning | Heading levels do not skip (no `h1` → `h3`). |
+| `seo/h1-multiple` | Warning | The page has one clear main heading. Google does not penalize several, but it picks one for the title link. |
+| `seo/heading-order` | Warning | Heading levels do not skip (no `h1` → `h3`) — semantics and screen readers, not ranking. |
 | `seo/canonical-missing` | Error | A `<link rel="canonical">` exists. |
 | `seo/canonical-invalid` | Warning / Error | The canonical URL is present and absolute. |
 | `seo/robots-missing` | Warning | `robots.txt` is reachable **and** the response is not an HTML error page. |
@@ -140,7 +140,7 @@ aeolint init
 | `aeo/llms-txt-link-format` | Warning | Links use the `- [Title](url): description` format. |
 | `aeo/jsonld-missing` | Warning | JSON-LD structured data exists. |
 | `aeo/jsonld-invalid` | Error | The JSON-LD block is syntactically valid JSON. |
-| `aeo/jsonld-type-suboptimal` | Info | A high-value type (`FAQPage`, `HowTo`, `Article`, `Organization`) is used. |
+| `aeo/jsonld-type-suboptimal` | Info | A type Google still documents is used (`Article`, `Organization`, `WebSite`, `BreadcrumbList`, `Product`, ...). |
 | `aeo/content-thin` | Warning | Enough text is server-rendered for a crawler to read (guards against client-only shells). |
 | `aeo/question-headings-missing` | Info | Headings are phrased as What / How / Why questions. |
 | `aeo/tldr-missing` | Info | The first paragraph leads with the conclusion. |
@@ -182,16 +182,27 @@ they are worth checking. Hub pages are the authority half of the same graph —
 inside one site the domain authority is identical for every page, so a hub is
 informational only.
 
-Two existing rules need their wording corrected against the official
-documentation before the site-level work starts:
+### The rules are written against the official behavior, not against folklore
 
-- `seo/title-length` and `seo/description-length` enforce 10–60 and 50–160
-  characters. Google publishes **no character limit** for either — it truncates
-  descriptions itself and rewrites boilerplate titles. The rules should flag
-  missing, boilerplate or implausibly short text, not a character range.
-- `aeo/jsonld-type-suboptimal` calls `FAQPage` a high-value type. Google
-  states that AI Overviews and AI Mode need no particular schema, and FAQ rich
-  results have been retired. Structured data is a hygiene check, not a lever.
+Two rules used to enforce limits that Google does not have. They no longer do:
+
+- **Title and description length.** The rules used to require 10–60 and 50–160
+  characters. Google's own documentation says there is **no character limit**
+  for either — the title link and the snippet are truncated to fit the device
+  width. So the rules now report a title or description that is **too short to
+  say anything** (warning) and one that is **unusually long** (info — Google
+  truncates it, and you want the distinguishing words first). A rule that
+  invents a limit teaches the wrong thing, and it made us shorten our own
+  pages for no reason.
+- **Structured data types.** `aeo/jsonld-type-suboptimal` used to call
+  `FAQPage` and `HowTo` high-value. FAQ rich results stopped appearing in
+  Google Search on **May 7, 2026**, and HowTo rich results were deprecated in
+  September 2023. The rule now checks for a type Google still documents
+  (`Article`, `Organization`, `WebSite`, `BreadcrumbList`, `Product`, ...).
+  The markup itself is still valid and still parsed — the rule never tells
+  anyone to delete it. Google also states that AI Overviews and AI Mode need
+  no particular schema, so structured data is a **hygiene check, not a lever**;
+  what matters is that the markup matches the visible text.
 
 The full picture — what we imitate, what we deliberately do not, and how the
 model-backed layer is handled — is in the hitcheck README, under
@@ -296,9 +307,9 @@ Score 88/100 (B) · 16 of 34 rules fired · Errors 3 · Warnings 4 · Infos 9
 ## Errors (3)
 
 - **seo/description-missing** — The page has no meta description.
-  - Fix: Add a <meta name="description"> of 50-160 characters.
+  - Fix: Add a <meta name="description"> that summarizes the page. When it is missing, Google takes the snippet from the page content, usually the first paragraph, which may not be the sentence you want.
   - Location: head > meta[name=description]
-  - Example: <meta name="description" content="A concise 50-160 character summary of this page.">
+  - Example: <meta name="description" content="A concise summary of this page, in one or two sentences.">
 ```
 
 The findings are grouped by severity — errors first, then warnings, then
