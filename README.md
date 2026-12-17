@@ -68,6 +68,13 @@ Emit a Markdown brief for another agent to act on:
 aeolint check https://example.com --markdown
 ```
 
+Crawl a site and audit it as a whole — the link graph, the sitemap, and the
+site-level consistency rules:
+
+```bash
+aeolint scan https://example.com
+```
+
 Write a starter configuration file:
 
 ```bash
@@ -84,14 +91,26 @@ aeolint init
 | `--config <path>` | Use a specific `aeolint.config.json` / `aeolint.config.toml`. |
 | `--fail-under <score>` | Exit with code 1 when the score drops below this value. |
 
+`aeolint scan` adds:
+
+| Flag | Default | Description |
+|---|---|---|
+| `--max-pages <N>` | 50 | How many pages to crawl at most. |
+| `--concurrency <N>` | 5 | How many pages to fetch at the same time. |
+| `--max-depth <N>` | 3 | How many levels to follow from the home page. |
+| `--save-site <path>` | — | Write the crawled site map to this file (`site.json`). |
+
 ### Presets
 
 | Preset | Rules run | Use when |
 |---|---|---|
-| `recommended` (default) | SEO + AEO/GEO | You want the full picture. |
+| `recommended` (default) | SEO + AEO/GEO (+ site-level, under `scan`) | You want the full picture. |
 | `seo` | SEO only | You care about classic search rankings. |
 | `aeo` | AEO/GEO only | You are optimizing specifically for AI answer engines. |
 | `geo` | Alias of `aeo` | Same as `aeo`; provided for discoverability. |
+
+The site-level rules belong to neither `seo` nor `aeo` — they need the whole
+site as input — so they run under `recommended` only.
 
 ### Exit codes
 
@@ -156,24 +175,45 @@ the same kind of visitor:
 | **Training** | `GPTBot`, `ClaudeBot`, `Google-Extended`, `CCBot`, `Bytespider` | yes — **Warning** | Your choice — but make it knowingly. |
 | **User-triggered** | `ChatGPT-User`, `Claude-User`, `Perplexity-User` | **no** | They fetch a page because a human asked for it, and they do **not** read `robots.txt`. Block them at the CDN / WAF instead — a `User-agent:` line for them is a no-op. |
 
-### Site-level rules — planned, not implemented yet
+### Site-level rules — `aeolint scan`
 
-AEOLint today audits **one URL at a time**. Everything below needs a site
-crawl: read the sitemap, fetch each page, collect its outgoing links, build
-the graph. None of it is implemented. It is written down here so the plan is
-not lost.
+`aeolint check` audits **one URL at a time**. Some questions only exist at the
+scale of a whole site: is any page linked to at all, how deep is it, does the
+sitemap match the site. `aeolint scan` crawls the site and answers those.
 
-| What it checks | How | Status |
+```bash
+aeolint scan https://example.com
+aeolint scan https://example.com --save-site site.json   # keep the crawl
+aeolint scan https://example.com --max-pages 100 --max-depth 4
+```
+
+The crawl reads `sitemap.xml`, follows internal links breadth-first, and writes
+a **site map** (`site.json`) — one entry per page with its title, headings,
+visible text, outgoing links, canonical, `noindex`, `hreflang` and redirect
+hops. The site-level rules read that file; nothing else does.
+
+The crawl stays inside the mount path. A site served at `example.com/docs/`
+is audited as `example.com/docs/` — the pages of `example.com/` are a
+different site, and "nothing links to it" is not a statement about this one.
+
+| Rule ID | Severity | What it checks |
 |---|---|---|
-| **Internal link graph**: orphan pages, hub pages, click depth | Outgoing-link graph + BFS from the home page | Planned |
-| Sitemap consistency: `noindex` pages listed in the sitemap, sitemap URLs that 404, pages that exist but are absent from it | Fetch each URL, normalize, diff the sets | Planned |
-| Soft 404 (a 200 whose body says the page does not exist) | Status code + body check | Planned |
-| Redirect chains (more than one hop, or loops) | Follow to the end, record the path | Planned |
-| `canonical` pointing at a 404 / redirect / soft 404, and `canonical` + `noindex` on the same page | Fetch the target, normalize, compare | Planned |
-| Duplicate URL variants (case, trailing slash, www vs non-www, query parameters) | Normalize the URLs, compare the sets | Planned |
-| Repeated `<title>` / `<meta name="description">` across the site | Compare across pages | Planned |
-| `robots.txt` syntax and group matching | Only `user-agent`, `allow`, `disallow` and `sitemap` are honoured | Planned |
-| Cross-language `canonical` / `hreflang` reciprocity | Each language version canonicalises to itself | Planned |
+| `site/orphan-page` | Warning | No page on the site links to this one. |
+| `site/unreachable-page` | Warning | It is linked to, but the pages linking to it are cut off from the home page. |
+| `site/deep-page` | Info | It is more than three clicks from the home page. |
+| `site/hub-page` | Info | It has the most inbound links on the site. |
+| `site/sitemap-noindex` | Error | A page is listed in `sitemap.xml` but asks not to be indexed. |
+| `site/sitemap-dead-url` | Error | A URL in `sitemap.xml` answers with an error status. |
+| `site/sitemap-unlisted` | Info | An indexable page is not listed in `sitemap.xml`. |
+| `site/soft-404` | Error | A 200 response carries a page that says the page does not exist. |
+| `site/redirect-chain` | Warning | The page is reached through a chain of redirects. |
+| `site/canonical-invalid-target` | Error | The canonical URL points at a page that does not exist. |
+| `site/canonical-noindex-conflict` | Error | The page has both a canonical link and a `noindex`. |
+| `site/hreflang-not-self-referencing` | Warning | A language version canonicalises to another language. |
+| `site/duplicate-title` | Warning | Several pages share one title. |
+| `site/duplicate-description` | Info | Several pages share one meta description. |
+| `site/url-variant-duplicate` | Warning | One page lives at several addresses. |
+| `site/robots-syntax` | Error | `robots.txt` uses a directive Google does not honour — it is dropped silently. |
 
 **Orphan pages and click depth are about reachability, not authority.** A page
 that nothing links to may never be crawled, and an answer engine cannot cite a
@@ -181,6 +221,9 @@ page it never fetched. Google reports both in Search Console, which is why
 they are worth checking. Hub pages are the authority half of the same graph —
 inside one site the domain authority is identical for every page, so a hub is
 informational only.
+
+These rules have their own denominator: a page audit runs 39 rules, a site scan
+runs those 39 **plus** these 16. The report says both.
 
 ### The rules are written against the official behavior, not against folklore
 
