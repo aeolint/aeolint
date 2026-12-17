@@ -156,6 +156,47 @@ the same kind of visitor:
 | **Training** | `GPTBot`, `ClaudeBot`, `Google-Extended`, `CCBot`, `Bytespider` | yes — **Warning** | Your choice — but make it knowingly. |
 | **User-triggered** | `ChatGPT-User`, `Claude-User`, `Perplexity-User` | **no** | They fetch a page because a human asked for it, and they do **not** read `robots.txt`. Block them at the CDN / WAF instead — a `User-agent:` line for them is a no-op. |
 
+### Site-level rules — planned, not implemented yet
+
+AEOLint today audits **one URL at a time**. Everything below needs a site
+crawl: read the sitemap, fetch each page, collect its outgoing links, build
+the graph. None of it is implemented. It is written down here so the plan is
+not lost.
+
+| What it checks | How | Status |
+|---|---|---|
+| **Internal link graph**: orphan pages, hub pages, click depth | Outgoing-link graph + BFS from the home page | Planned |
+| Sitemap consistency: `noindex` pages listed in the sitemap, sitemap URLs that 404, pages that exist but are absent from it | Fetch each URL, normalize, diff the sets | Planned |
+| Soft 404 (a 200 whose body says the page does not exist) | Status code + body check | Planned |
+| Redirect chains (more than one hop, or loops) | Follow to the end, record the path | Planned |
+| `canonical` pointing at a 404 / redirect / soft 404, and `canonical` + `noindex` on the same page | Fetch the target, normalize, compare | Planned |
+| Duplicate URL variants (case, trailing slash, www vs non-www, query parameters) | Normalize the URLs, compare the sets | Planned |
+| Repeated `<title>` / `<meta name="description">` across the site | Compare across pages | Planned |
+| `robots.txt` syntax and group matching | Only `user-agent`, `allow`, `disallow` and `sitemap` are honoured | Planned |
+| Cross-language `canonical` / `hreflang` reciprocity | Each language version canonicalises to itself | Planned |
+
+**Orphan pages and click depth are about reachability, not authority.** A page
+that nothing links to may never be crawled, and an answer engine cannot cite a
+page it never fetched. Google reports both in Search Console, which is why
+they are worth checking. Hub pages are the authority half of the same graph —
+inside one site the domain authority is identical for every page, so a hub is
+informational only.
+
+Two existing rules need their wording corrected against the official
+documentation before the site-level work starts:
+
+- `seo/title-length` and `seo/description-length` enforce 10–60 and 50–160
+  characters. Google publishes **no character limit** for either — it truncates
+  descriptions itself and rewrites boilerplate titles. The rules should flag
+  missing, boilerplate or implausibly short text, not a character range.
+- `aeo/jsonld-type-suboptimal` calls `FAQPage` a high-value type. Google
+  states that AI Overviews and AI Mode need no particular schema, and FAQ rich
+  results have been retired. Structured data is a hygiene check, not a lever.
+
+The full picture — what we imitate, what we deliberately do not, and how the
+model-backed layer is handled — is in the hitcheck README, under
+"我们模仿搜索引擎的哪些行为".
+
 ---
 
 ## Configuration
