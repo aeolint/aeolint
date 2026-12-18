@@ -119,9 +119,9 @@ pub fn build_share_payload(
         score: report.score,
         grade: report.grade.to_string(),
         counts: ShareCounts {
-            error: report.summary.errors,
-            warning: report.summary.warnings,
-            info: report.summary.infos,
+            error: report.counts.error,
+            warning: report.counts.warning,
+            info: report.counts.info,
         },
         findings: report
             .findings

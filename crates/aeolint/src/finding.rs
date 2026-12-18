@@ -28,18 +28,29 @@ impl Severity {
 #[derive(Debug, Clone, Serialize)]
 pub struct Finding {
     /// Stable rule identifier, e.g. `seo/title-length`.
+    ///
+    /// 线上叫 `rule` —— 与 TypeScript 引擎一致。两个 CLI 的 `--json`
+    /// 输出必须是同一个形状，接 JSON 的脚本才不用写两套适配。
+    #[serde(rename = "rule")]
     pub rule_id: String,
     /// Human readable rule family, e.g. `seo` or `aeo`.
+    #[serde(rename = "family")]
     pub rule_family: String,
     /// Severity of this violation.
     pub severity: Severity,
     /// Short description of what is wrong.
     pub message: String,
     /// How to fix it.
+    #[serde(rename = "fix")]
     pub suggestion: String,
     /// Optional code snippet illustrating the fix.
+    ///
+    /// 没有就**不出现**，不是 `null` —— 与 TypeScript 引擎一致
+    /// （那边是可选字段，缺了就省掉）。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
     /// Optional pointer to where the problem lives (CSS selector, URL, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
 }
 

@@ -132,6 +132,8 @@ fn report_from(vector: &VectorReport) -> JsonReport {
         vector.target.clone(),
         &vector.preset,
         &score,
+        vector.rules_total as usize,
+        vector.rules_checked as usize,
         ResponseInfo {
             status: 200,
             headers: Default::default(),
@@ -226,6 +228,8 @@ fn an_empty_report_still_shares() {
         "https://example.com/".to_string(),
         "recommended",
         &score,
+        39,
+        39,
         ResponseInfo {
             status: 200,
             headers: Default::default(),

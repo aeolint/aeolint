@@ -11,7 +11,7 @@
 
 use aeolint::finding::{Finding, Preset, Severity};
 use aeolint::page::PageInfo;
-use aeolint::report::{render_markdown, JsonReport, ResponseInfo, Summary};
+use aeolint::report::{render_markdown, Counts, JsonReport, ResponseInfo};
 use aeolint::rules::rules_for_preset;
 
 /// A report with a fixed shape, so the expected Markdown is stable.
@@ -22,12 +22,13 @@ fn report() -> JsonReport {
         preset: "recommended".to_string(),
         score: 88,
         grade: "B",
-        summary: Summary {
-            errors: 1,
-            warnings: 0,
-            infos: 0,
-            total: 1,
+        counts: Counts {
+            error: 1,
+            warning: 0,
+            info: 0,
         },
+        rules_total: 40,
+        rules_checked: 40,
         response: ResponseInfo {
             status: 200,
             headers: Default::default(),
@@ -72,7 +73,7 @@ fn report() -> JsonReport {
 const EXPECTED: &str = "\
 # AEOLint report — https://example.com
 
-Score 88/100 (B) · 1 of 34 rules fired · Errors 1 · Warnings 0 · Infos 0
+Score 88/100 (B) · 1 of 40 rules fired · Errors 1 · Warnings 0 · Infos 0
 
 ## Errors (1)
 
@@ -84,19 +85,19 @@ Score 88/100 (B) · 1 of 34 rules fired · Errors 1 · Warnings 0 · Infos 0
 
 #[test]
 fn the_brief_has_the_agreed_shape() {
-    let md = render_markdown(&report(), 34);
+    let md = render_markdown(&report());
     assert_eq!(md, EXPECTED);
 }
 
 #[test]
 fn the_brief_opens_with_the_target_and_the_score() {
-    let md = render_markdown(&report(), 34);
+    let md = render_markdown(&report());
     let mut lines = md.lines();
     assert_eq!(lines.next().unwrap(), "# AEOLint report — https://example.com");
     assert_eq!(lines.next().unwrap(), "");
     assert_eq!(
         lines.next().unwrap(),
-        "Score 88/100 (B) · 1 of 34 rules fired · Errors 1 · Warnings 0 · Infos 0"
+        "Score 88/100 (B) · 1 of 40 rules fired · Errors 1 · Warnings 0 · Infos 0"
     );
 }
 
@@ -108,7 +109,7 @@ fn the_sections_come_in_error_warning_info_order() {
         Finding::new("seo/title-length", "seo", Severity::Warning, "warning one.", "fix."),
         Finding::new("seo/title-missing", "seo", Severity::Error, "error one.", "fix."),
     ];
-    let md = render_markdown(&r, 34);
+    let md = render_markdown(&r);
 
     let errors = md.find("## Errors").unwrap();
     let warnings = md.find("## Warnings").unwrap();
@@ -127,7 +128,7 @@ fn a_missing_detail_omits_its_line_entirely() {
         "The page has no <title> element.",
         "Add a unique <title> of 10-60 characters.",
     )];
-    let md = render_markdown(&r, 34);
+    let md = render_markdown(&r);
 
     // The fix is there; the location and the example are not.
     assert!(md.contains("  - Fix: Add a unique <title> of 10-60 characters.\n"));
@@ -148,7 +149,7 @@ fn a_multi_line_example_is_collapsed_onto_one_line() {
         "Add all three.",
     )
     .with_example("<meta property=\"og:title\" content=\"...\">\n<meta property=\"og:image\" content=\"...\">")];
-    let md = render_markdown(&r, 34);
+    let md = render_markdown(&r);
 
     // One line, with the newline turned into a literal escape.
     let line = md
@@ -165,20 +166,19 @@ fn a_multi_line_example_is_collapsed_onto_one_line() {
 fn a_report_without_findings_has_no_sections() {
     let mut r = report();
     r.findings = Vec::new();
-    r.summary = Summary {
-        errors: 0,
-        warnings: 0,
-        infos: 0,
-        total: 0,
+    r.counts = Counts {
+        error: 0,
+        warning: 0,
+        info: 0,
     };
     r.score = 100;
     r.grade = "A";
 
-    let md = render_markdown(&r, 34);
+    let md = render_markdown(&r);
     assert_eq!(
         md,
         "# AEOLint report — https://example.com\n\n\
-         Score 100/100 (A) · 0 of 34 rules fired · Errors 0 · Warnings 0 · Infos 0\n"
+         Score 100/100 (A) · 0 of 40 rules fired · Errors 0 · Warnings 0 · Infos 0\n"
     );
     assert!(!md.contains("## Errors"));
     assert!(!md.contains("## Warnings"));

@@ -91,10 +91,13 @@ pub fn audit_site(
     };
     let response = report::response_info(&site.page);
     let page_info = page::page_info(&doc, site);
+    let rules_total = rules::rules_for_preset(preset);
     Ok(JsonReport::new(
         target_label,
         preset.as_str(),
         &score,
+        rules_total,
+        rules_total,
         response,
         page_info,
         findings,
@@ -124,10 +127,9 @@ pub fn audit_crawl(
     let score = score::score(&report.findings);
     report.score = score.value;
     report.grade = score.grade;
-    report.summary.errors = score.errors;
-    report.summary.warnings = score.warnings;
-    report.summary.infos = score.infos;
-    report.summary.total = report.findings.len();
+    report.counts.error = score.errors;
+    report.counts.warning = score.warnings;
+    report.counts.info = score.infos;
 
     Ok(report.with_site(report::SiteInfo {
         pages: crawl.map.pages.len(),

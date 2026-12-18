@@ -10,6 +10,7 @@ use crate::site::Page;
 
 /// The machine-readable audit report (`--json`).
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JsonReport {
     /// AEOLint version.
     pub version: String,
@@ -22,7 +23,12 @@ pub struct JsonReport {
     /// Letter grade.
     pub grade: &'static str,
     /// Counts by severity.
-    pub summary: Summary,
+    /// 各类命中数
+    pub counts: Counts,
+    /// 这一族一共有多少条规则。
+    pub rules_total: usize,
+    /// 实际跑了多少条。
+    pub rules_checked: usize,
     /// The response the audit was run against.
     pub response: ResponseInfo,
     /// What page was audited — the basics of the document itself.
@@ -64,12 +70,17 @@ pub struct ResponseInfo {
     pub headers: BTreeMap<String, String>,
 }
 
+/// 各类命中的数量。
+///
+/// 字段名与 TypeScript 引擎一致（`error` / `warning` / `info`）——
+/// 两个 CLI 的 `--json` 输出必须是同一个形状，接 JSON 的脚本才不用写两套。
+/// 合计数不单独给：`findings.length` 就是它。
 #[derive(Debug, Clone, Serialize)]
-pub struct Summary {
-    pub errors: usize,
-    pub warnings: usize,
-    pub infos: usize,
-    pub total: usize,
+#[serde(rename_all = "camelCase")]
+pub struct Counts {
+    pub error: usize,
+    pub warning: usize,
+    pub info: usize,
 }
 
 impl JsonReport {
@@ -77,6 +88,8 @@ impl JsonReport {
         target: String,
         preset: &str,
         score: &Score,
+        rules_total: usize,
+        rules_checked: usize,
         response: ResponseInfo,
         page: PageInfo,
         findings: Vec<Finding>,
@@ -87,12 +100,13 @@ impl JsonReport {
             preset: preset.to_string(),
             score: score.value,
             grade: score.grade,
-            summary: Summary {
-                errors: score.errors,
-                warnings: score.warnings,
-                infos: score.infos,
-                total: findings.len(),
+            counts: Counts {
+                error: score.errors,
+                warning: score.warnings,
+                info: score.infos,
             },
+            rules_total,
+            rules_checked,
             response,
             page,
             findings,
@@ -143,7 +157,7 @@ pub fn render_terminal(report: &JsonReport) -> String {
     ));
     out.push_str(&format!(
         "Errors: {}  Warnings: {}  Infos: {}\n\n",
-        report.summary.errors, report.summary.warnings, report.summary.infos
+        report.counts.error, report.counts.warning, report.counts.info
     ));
 
     if report.findings.is_empty() {
@@ -208,7 +222,7 @@ pub fn render_terminal(report: &JsonReport) -> String {
 /// The optional `Fix` / `Location` / `Example` lines are omitted entirely
 /// when the finding has no such value — a line saying `none` is noise, and
 /// an agent reading the brief should not have to special-case it.
-pub fn render_markdown(report: &JsonReport, rules_total: usize) -> String {
+pub fn render_markdown(report: &JsonReport) -> String {
     let mut out = String::new();
 
     out.push_str(&format!("# AEOLint report — {}\n\n", report.target));
@@ -216,11 +230,11 @@ pub fn render_markdown(report: &JsonReport, rules_total: usize) -> String {
         "Score {}/100 ({}) · {} of {} rules fired · Errors {} · Warnings {} · Infos {}\n",
         report.score,
         report.grade,
-        report.summary.total,
-        rules_total,
-        report.summary.errors,
-        report.summary.warnings,
-        report.summary.infos,
+        report.findings.len(),
+        report.rules_total,
+        report.counts.error,
+        report.counts.warning,
+        report.counts.info,
     ));
     if let Some(site) = &report.site {
         out.push_str(&format!(

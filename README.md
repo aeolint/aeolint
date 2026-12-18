@@ -345,30 +345,36 @@ Every audit produces a score from 0 to 100, plus a letter grade:
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "target": "https://example.com",
   "preset": "recommended",
   "score": 72,
   "grade": "C",
-  "summary": {
-    "errors": 1,
-    "warnings": 4,
-    "infos": 2,
-    "total": 7
-  },
+  "counts": { "error": 1, "warning": 4, "info": 2 },
+  "rulesTotal": 40,
+  "rulesChecked": 40,
+  "response": { "status": 200, "headers": {} },
+  "page": { "url": "https://example.com", "status": 200, "title": "Example", "h1": ["Example"], "indexable": true, "hreflang": [], "words": 120 },
   "findings": [
     {
-      "rule_id": "seo/canonical-missing",
-      "rule_family": "seo",
+      "rule": "seo/canonical-missing",
+      "family": "seo",
       "severity": "error",
       "message": "The page has no <link rel=\"canonical\"> element.",
-      "suggestion": "Add an absolute canonical URL pointing at this page.",
+      "fix": "Add an absolute canonical URL pointing at this page.",
       "example": "<link rel=\"canonical\" href=\"https://example.com/page\">",
       "location": "head > link[rel=canonical]"
     }
   ]
 }
 ```
+
+**这个形状与 npm CLI（`aeolint-cli`）逐字一致** —— 字段名、字段顺序、值都一样，
+两个引擎对同一个输入给出同一份 JSON。接这份 JSON 的脚本不用写两套适配。
+
+对账在共享语料里做（`aeolint/sdk/fixtures/corpus.json` 的 `expectReport`）：
+两套引擎各跑同一批用例，把自己的报告与语料里的期望值逐字比。
+规则 id、级别、消息、**报告形状**四层都对上了。
 
 ---
 

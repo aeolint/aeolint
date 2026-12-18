@@ -71,6 +71,13 @@ struct Case {
     /// compared too.
     #[serde(default)]
     severities: BTreeMap<String, String>,
+    /// The expected report, when the case carries one.
+    ///
+    /// 规则 id 对上、级别对上、消息对上 —— **报告的形状还没对账过**。
+    /// 这一项把两套引擎的 `--json` 输出逐字比一遍：字段名、字段顺序、值。
+    /// 版本号不在里面 —— 两边各自报自己的版本，不该被这件事绑住。
+    #[serde(default, rename = "expectReport")]
+    expect_report: Option<serde_json::Value>,
     /// The expected message per rule id, when the case carries one.
     ///
     /// 规则 id 对上、级别对上，消息还是可能不同 ——
@@ -100,9 +107,9 @@ fn rust_engine_matches_the_shared_corpus() {
     let mut failures = Vec::new();
     for case in &corpus.cases {
         let site = Site {
-            target: Target::Url("https://example.test/".into()),
+            target: Target::Url("https://example.com/".into()),
             page: Page {
-                url: "https://example.test/".into(),
+                url: "https://example.com/".into(),
                 html: case.html.clone(),
                 status: case.status,
                 headers: case.headers.clone().into_iter().collect(),
@@ -151,6 +158,24 @@ fn rust_engine_matches_the_shared_corpus() {
                 failures.push(format!(
                     "{}\n    {rule_id} 消息不一致：\n      Rust: {}\n      语料: {}",
                     case.id, f.message, expected
+                ));
+            }
+        }
+
+        // 报告对账：两个 CLI 的 `--json` 输出必须是同一个形状。
+        //
+        // 走 audit_site 而不是 run_all —— 要比的是**报告**，不只是命中集合。
+        if let Some(expected) = &case.expect_report {
+            let report = aeolint::audit_site(&site, Preset::Recommended, &Config::default(), &opts)
+                .expect("审计能跑完");
+            let mut got = serde_json::to_value(&report).expect("报告能序列化");
+            if let Some(obj) = got.as_object_mut() {
+                obj.remove("version");
+            }
+            if &got != expected {
+                failures.push(format!(
+                    "{}\n    报告形状/内容不一致：\n      Rust: {got}\n      语料: {expected}",
+                    case.id
                 ));
             }
         }

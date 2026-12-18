@@ -44,7 +44,11 @@ impl Page {
         Page {
             url: url.into(),
             html: html.into(),
-            status: 0,
+            // 本地构建没有 HTTP 响应，也没有响应头。
+            // 状态码报 200 —— 文件在那儿，就是"服务"出来了。
+            // 报 0（未知）会让按状态码判的规则以为出了事。
+            // 与 TypeScript CLI 一致。
+            status: 200,
             headers: HashMap::new(),
         }
     }
@@ -189,7 +193,17 @@ impl Site {
             }
             Target::Path(path) => {
                 let page = read_local_page(&path)?;
-                let root = path.clone();
+                // 目标是**文件**时，站点资源在它所在的**目录**里。
+                // 把资源拼在文件路径后面永远找不到 —— `<file>/robots.txt`
+                // 不是个路径。这是本地审文件与本地审目录的唯一区别，
+                // TypeScript CLI 那边一直是对的（它取 dirname）。
+                let root = if path.is_dir() {
+                    path.clone()
+                } else {
+                    path.parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_else(|| path.clone())
+                };
                 let resources = read_local_resources(&root);
                 Ok(Site { target: Target::Path(path), page, resources, root: Some(root) })
             }
@@ -290,8 +304,10 @@ fn read_local_page(path: &Path) -> Result<Page> {
     let html = std::fs::read_to_string(&file)
         .with_context(|| format!("cannot read {}", file.display()))?;
     let url = format!("file://{}", file.display());
-    // A local build has no HTTP response: the status is unknown (0) and
-    // there are no response headers.
+    // 本地构建没有 HTTP 响应，也就没有响应头。
+    // 状态码报 200：文件在那儿，就是"服务"出来了 —— 报 0（未知）会让
+    // `seo/http-status` 这类按状态码判的规则以为出了事。
+    // 与 TypeScript CLI 一致。
     Ok(Page::local(url, html))
 }
 

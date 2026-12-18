@@ -205,7 +205,7 @@ fn main() -> Result<()> {
             } else if markdown {
                 print!(
                     "{}",
-                    aeolint::report::render_markdown(&report, aeolint::rules::rules_for_preset(preset))
+                    aeolint::report::render_markdown(&report)
                 );
             } else {
                 print!("{}", aeolint::report::render_terminal(&report));
@@ -220,7 +220,7 @@ fn main() -> Result<()> {
             // Exit code: non-zero when there are errors, or the score is below
             // the configured / requested threshold.
             let threshold = fail_under.or(cfg.fail_under);
-            if report.summary.errors > 0 {
+            if report.counts.error > 0 {
                 std::process::exit(1);
             }
             if let Some(min) = threshold {
@@ -286,14 +286,14 @@ fn main() -> Result<()> {
             } else if markdown {
                 print!(
                     "{}",
-                    aeolint::report::render_markdown(&report, aeolint::rules::rules_for_preset(preset))
+                    aeolint::report::render_markdown(&report)
                 );
             } else {
                 print!("{}", aeolint::report::render_terminal(&report));
             }
 
             let threshold = fail_under.or(cfg.fail_under);
-            if report.summary.errors > 0 {
+            if report.counts.error > 0 {
                 std::process::exit(1);
             }
             if let Some(min) = threshold {
