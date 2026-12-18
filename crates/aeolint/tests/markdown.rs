@@ -219,9 +219,9 @@ fn the_rule_registry_covers_every_rule_the_engine_can_fire() {
 #[test]
 fn the_rule_totals_match_the_presets() {
     // The TypeScript engine's `rulesForPreset` — the two must agree.
-    assert_eq!(rules_for_preset(Preset::Recommended), 39);
+    assert_eq!(rules_for_preset(Preset::Recommended), 40);
     assert_eq!(rules_for_preset(Preset::Seo), 19);
-    assert_eq!(rules_for_preset(Preset::Aeo), 20);
+    assert_eq!(rules_for_preset(Preset::Aeo), 21);
 }
 
 #[test]

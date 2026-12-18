@@ -59,6 +59,7 @@ pub const RULES: &[(&str, &str)] = &[
     ("aeo/question-headings-missing", aeo::FAMILY),
     ("aeo/tldr-missing", aeo::FAMILY),
     ("aeo/answer-first-missing", aeo::FAMILY),
+    ("aeo/passage-self-contained", aeo::FAMILY),
     ("aeo/llms-txt-link-unreachable", aeo::FAMILY),
     ("aeo/llms-full-txt-missing", aeo::FAMILY),
     ("aeo/llms-full-txt-empty", aeo::FAMILY),

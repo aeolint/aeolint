@@ -198,6 +198,7 @@ one side, the other still passes its own test, and the link stops opening.
 | `aeo/content-thin` | Warning | Enough text is server-rendered for a crawler to read (guards against client-only shells). |
 | `aeo/question-headings-missing` | Info | Headings are phrased as What / How / Why questions. |
 | `aeo/tldr-missing` | Info | The first paragraph leads with the conclusion. |
+| `aeo/passage-self-contained` | Info | The answer paragraph names its subject instead of pointing back at the text above — answer engines quote the paragraph, not the page. |
 
 ### The three classes of AI crawler
 

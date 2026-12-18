@@ -156,6 +156,7 @@ pub fn run(doc: &Doc, resources: &Resources, opts: &AuditOptions) -> Vec<Finding
     findings.extend(json_ld_rule(doc));
     findings.extend(ai_friendly_rule(doc));
     findings.extend(answer_first_rule(doc));
+    findings.extend(passage_self_contained_rule(doc));
     findings.extend(llms_link_rule(resources, opts));
     findings.extend(llms_full_txt_rule(resources));
     findings.extend(query_coverage_rule(doc, opts));
@@ -884,6 +885,104 @@ pub fn answer_first_rule(doc: &Doc) -> Vec<Finding> {
         }
     }
     out
+}
+
+
+// ---------------------------------------------------------------------------
+// AEO-07: the answer paragraph must stand on its own
+// ---------------------------------------------------------------------------
+
+/// 指代上文的词 —— 段落开头用了它，这段就**单独读不懂**。
+///
+/// 为什么这是 AEO 的事：答案引擎摘的是**段落**，不是整页。
+/// 一段开头就是「它」，被摘出去单独引用时，读者（和另一个模型）看到的是
+/// 一个没有主语的句子。
+///
+/// 证据：PinMeTo 对 1570 万次 AI 引用的分析里，83% 的被引段落是
+/// **自足**的（self-contained）—— 不依赖上文就能读懂。
+///
+/// 为什么这张表这么短：中文的「这个」「那种」也是指代，但太常见 ——
+/// 一篇文章里到处是「这个工具」，全报一遍就没人看了。
+/// 这里只收**明确指代上文**的说法，误报比漏报更糟。
+const DANGLING_REFERENCES: &[&str] = &[
+    // 中文
+    "它",
+    "上述",
+    "如上所述",
+    "如前所述",
+    "前述",
+    "该方法",
+    "该功能",
+    "该工具",
+    "上面提到",
+    "前面提到",
+    // English
+    "it",
+    "its",
+    "the above",
+    "as mentioned",
+    "as noted",
+    "as stated",
+];
+
+/// AEO-07 — the first paragraph of a section must stand on its own.
+///
+/// The check is deliberately narrow: the paragraph must **start** with an
+/// explicit back-reference. A paragraph that mentions "it" halfway through is
+/// fine — the reader has the subject by then.
+pub fn passage_self_contained_rule(doc: &Doc) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (heading, paragraph) in doc.answer_first_pairs(ANSWER_FIRST_MAX_STEPS) {
+        let Some(text) = paragraph else { continue };
+        let first = first_sentence(&text);
+        let lower = first.to_ascii_lowercase();
+        // 英文按词比（"as" 不能匹配 "aspect"），中文按前缀比（中文不分词）。
+        let dangling = DANGLING_REFERENCES.iter().find(|w| {
+            let ascii_word = w.chars().all(|c| c.is_ascii_alphabetic());
+            if ascii_word {
+                // 英文按**整词**匹配 —— "it" 不能匹配 "items"
+                if !lower.starts_with(*w) {
+                    return false;
+                }
+                let rest = &lower[w.len()..];
+                rest.is_empty() || rest.starts_with(|c: char| !c.is_ascii_alphabetic())
+            } else {
+                first.starts_with(*w)
+            }
+        });
+        let Some(word) = dangling else { continue };
+        out.push(
+            Finding::new(
+                "aeo/passage-self-contained",
+                FAMILY,
+                Severity::Info,
+                format!(
+                    "The paragraph under `{heading}` starts with \"{word}\", so it does not stand on its own: {first}"
+                ),
+                "Name the subject in the first sentence. Answer engines quote the paragraph, not the page — a passage that begins with a back-reference reads as a sentence with no subject.",
+            )
+            .with_example(format!(
+                "<h2>{heading}</h2>\n<p>The retry queue retries failed deliveries with exponential backoff.</p>"
+            ))
+            .with_location(format!("h2, h3: {heading}")),
+        );
+    }
+    out
+}
+
+/// 段落的第一句。
+///
+/// 中英文的句末标点不一样：中文用「。！？」，英文用 `.!?`。
+/// 找不到句末标点就整段算一句 —— 段落通常不长。
+fn first_sentence(text: &str) -> String {
+    let mut end = text.len();
+    for (i, c) in text.char_indices() {
+        if matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '\n') {
+            end = i + c.len_utf8();
+            break;
+        }
+    }
+    text[..end].trim().to_string()
 }
 
 // ---------------------------------------------------------------------------
