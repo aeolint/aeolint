@@ -351,7 +351,11 @@ fn parse_robots_groups(robots_lower: &str) -> Vec<RobotsGroup> {
 }
 
 /// Find the directives that apply to the given agent.
-fn robots_section(robots_lower: &str, agent: &str) -> Option<Vec<(String, String)>> {
+///
+/// `pub(crate)` because the SEO family needs it too: `seo/robots-blocked`
+/// reads the generic (`*`) group to see whether the page itself is off
+/// limits.
+pub(crate) fn robots_section(robots_lower: &str, agent: &str) -> Option<Vec<(String, String)>> {
     parse_robots_groups(robots_lower)
         .into_iter()
         .find(|g| g.agents.iter().any(|a| a == agent))

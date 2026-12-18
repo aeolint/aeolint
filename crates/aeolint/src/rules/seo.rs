@@ -6,17 +6,21 @@
 use scraper::Selector;
 
 use crate::finding::{Finding, Severity};
-use crate::rules::common::{attr_of, display_len, normalize_ws, Doc};
+use crate::rules::common::{attr_of, display_len, has_event_handler, normalize_ws, Doc};
 use crate::site::Page;
 
 /// Rule id prefix for this family.
 pub const FAMILY: &str = "seo";
 
 /// Run every SEO rule against the given document.
+///
+/// `robots_txt` is the body of robots.txt when it is there — not just a
+/// yes/no, because `seo/robots-blocked` has to know what the file says
+/// about this page.
 pub fn run(
     doc: &Doc,
     page: &Page,
-    robots_present: bool,
+    robots_txt: Option<&str>,
     sitemap_present: bool,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -25,7 +29,7 @@ pub fn run(
     findings.extend(h1_rule(doc));
     findings.extend(heading_order_rule(doc));
     findings.extend(canonical_rule(doc));
-    findings.extend(robots_sitemap_rule(robots_present, sitemap_present));
+    findings.extend(robots_sitemap_rule(robots_txt.is_some(), sitemap_present));
     findings.extend(img_alt_rule(doc));
     findings.extend(opengraph_rule(doc));
     findings.extend(http_status_rule(page));
@@ -34,6 +38,14 @@ pub fn run(
     findings.extend(opengraph_image_svg_rule(doc));
     findings.extend(opengraph_url_mismatch_rule(doc));
     findings.extend(twitter_card_rule(doc));
+    findings.extend(link_text_rule(doc, page));
+    findings.extend(crawlable_anchors_rule(doc));
+    findings.extend(is_crawlable_rule(doc));
+    findings.extend(hreflang_invalid_rule(doc));
+    findings.extend(charset_missing_rule(doc, page));
+    findings.extend(viewport_rule(doc));
+    findings.extend(img_dimensions_rule(doc));
+    findings.extend(robots_blocked_rule(page, robots_txt));
     findings
 }
 
@@ -647,4 +659,673 @@ fn normalize_canonical(url: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+// ---------------------------------------------------------------------------
+// SEO-19..26 — the audits Lighthouse runs that we did not have
+//
+// Lighthouse's SEO category is ten audits: document-title, meta-description,
+// http-status-code, link-text, crawlable-anchors, is-crawlable, robots-txt,
+// hreflang, canonical and structured-data (manual). We had six of them.
+// These are the ones we were missing — plus two of our own, and one that
+// Lighthouse has no audit for at all.
+//
+// Every message here is verbatim from the TypeScript engine
+// (`aeolint/sdk/src/rules/seo.ts`). The two must say the same thing, or
+// the two reports contradict each other.
+// ---------------------------------------------------------------------------
+
+/// Link text that says nothing about where the link leads.
+///
+/// Lighthouse keeps one table per language and consults the table of the
+/// link's own language. We cannot tell a link's language from the HTML, so
+/// we consult the English table (Lighthouse's, verbatim) and our own Chinese
+/// table — Lighthouse has no Chinese table, and "更多" tells a reader exactly
+/// as little as "more" does.
+const NON_DESCRIPTIVE_LINK_TEXT: &[&str] = &[
+    // Lighthouse's English table.
+    "click here",
+    "click this",
+    "go",
+    "here",
+    "information",
+    "learn more",
+    "more",
+    "more info",
+    "more information",
+    "right here",
+    "read more",
+    "see more",
+    "start",
+    "this",
+    // Ours — Lighthouse has no Chinese table.
+    "点击这里",
+    "点击此处",
+    "这里",
+    "更多",
+    "详情",
+    "阅读更多",
+    "查看更多",
+    "点击下载",
+    "下载",
+    "链接",
+];
+
+/// SEO-19 — link text has to say where the link leads.
+///
+/// "click here" is a word about the interface, not about the destination.
+/// A reader who scans the links cannot tell where they go, and a crawler
+/// that has nothing else to go on has to guess.
+pub fn link_text_rule(doc: &Doc, page: &Page) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut texts: Vec<String> = Vec::new();
+    for (text, snippet) in doc.select("a") {
+        let Some(href) = attr_of(&snippet, "href") else {
+            continue;
+        };
+        let trimmed = href.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        // A mailto: or javascript: link is not a link to another page.
+        if lower.starts_with("mailto:") || lower.starts_with("javascript:") {
+            continue;
+        }
+        // A link to this very page is a jump link, not a link somewhere else.
+        if is_self_link(trimmed, &page.url) {
+            continue;
+        }
+        if let Some(rel) = attr_of(&snippet, "rel") {
+            if rel
+                .to_ascii_lowercase()
+                .split_whitespace()
+                .any(|r| r == "nofollow")
+            {
+                continue;
+            }
+        }
+        let raw = normalize_ws(&text);
+        if raw.is_empty() {
+            continue;
+        }
+        let lower_text = raw.to_lowercase();
+        if !NON_DESCRIPTIVE_LINK_TEXT.contains(&lower_text.as_str()) {
+            continue;
+        }
+        if !texts.iter().any(|t| t.to_lowercase() == lower_text) {
+            texts.push(raw);
+        }
+    }
+    if texts.is_empty() {
+        return out;
+    }
+    let quoted: Vec<String> = texts.iter().map(|t| format!("\"{t}\"")).collect();
+    out.push(
+        Finding::new(
+            "seo/link-text",
+            FAMILY,
+            Severity::Warning,
+            format!(
+                "Link text that does not describe the destination: {}.",
+                quoted.join(", ")
+            ),
+            "Write link text that names the destination — \"the pricing guide\", not \"click here\".",
+        )
+        .with_example("<a href=\"/pricing\">Pricing and plans</a>")
+        .with_location("body > a"),
+    );
+    out
+}
+
+/// SEO-20 — the links a crawler cannot follow.
+///
+/// Lighthouse's own audit is narrower: it only fails an anchor that has no
+/// href **and** a script attached, an empty href, a `file:` URL, and
+/// `javascript:void(0)`. We are wider on purpose — a `javascript:` link is
+/// invisible to every crawler, Lighthouse or not, and a script-only link is
+/// invisible too.
+pub fn crawlable_anchors_rule(doc: &Doc) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut javascript = false;
+    let mut empty = false;
+    let mut scripted = false;
+    let mut file = false;
+
+    for (_, snippet) in doc.select("a") {
+        // An anchor that says what it is (`role="button"`) is not a link.
+        if attr_of(&snippet, "role").is_some() {
+            continue;
+        }
+        let Some(href) = attr_of(&snippet, "href") else {
+            // No href: per the HTML spec this is a placeholder, not a link.
+            // It only matters when a script is attached — then it is the link
+            // for a human and nothing at all for a crawler.
+            if has_event_handler(&snippet) {
+                scripted = true;
+            }
+            continue;
+        };
+        let trimmed = href.trim();
+        if trimmed.is_empty() {
+            empty = true;
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("mailto:") {
+            continue;
+        }
+        if lower.starts_with("javascript:") {
+            javascript = true;
+            continue;
+        }
+        if lower.starts_with("file:") {
+            file = true;
+        }
+    }
+
+    if javascript {
+        out.push(
+            Finding::new(
+                "seo/crawlable-anchors",
+                FAMILY,
+                Severity::Warning,
+                "A link uses a javascript: URL, so a crawler cannot follow it.",
+                "Point the link at a real URL — a crawler cannot run a script.",
+            )
+            .with_location("body > a"),
+        );
+    }
+    if empty {
+        out.push(
+            Finding::new(
+                "seo/crawlable-anchors",
+                FAMILY,
+                Severity::Warning,
+                "A link has an empty href, so a crawler cannot follow it.",
+                "Give the link the address it points to, or take the link out.",
+            )
+            .with_location("body > a"),
+        );
+    }
+    if scripted {
+        out.push(
+            Finding::new(
+                "seo/crawlable-anchors",
+                FAMILY,
+                Severity::Warning,
+                "A link only works through a script, so a crawler cannot follow it.",
+                "Point the link at a real URL; a crawler cannot run the script behind it.",
+            )
+            .with_location("body > a"),
+        );
+    }
+    if file {
+        out.push(
+            Finding::new(
+                "seo/crawlable-anchors",
+                FAMILY,
+                Severity::Warning,
+                "A link points at a file: URL, so a crawler cannot follow it.",
+                "Point the link at an http(s) address.",
+            )
+            .with_location("body > a"),
+        );
+    }
+    out
+}
+
+/// The robots directives that keep a page out of the index.
+///
+/// Lighthouse's list, minus `unavailable_after` — that one needs a date
+/// comparison, and a page whose `unavailable_after` has passed is a
+/// deliberate expiry, not a mistake.
+const BLOCKING_ROBOTS_DIRECTIVES: &[&str] = &["noindex", "nosnippet", "nofollow", "noarchive"];
+
+/// SEO-21 — the page's own markup can keep it out of the index.
+///
+/// This is the meta half of Lighthouse's `is-crawlable`; the header half
+/// (`X-Robots-Tag`) is the `seo/x-robots-tag` rule. `noindex` is often
+/// deliberate, so this is reported as information, not as a defect.
+pub fn is_crawlable_rule(doc: &Doc) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let Some(raw) = doc.meta_first("robots") else {
+        return out;
+    };
+    let mut blocking: Vec<String> = Vec::new();
+    for part in raw.to_lowercase().split(',') {
+        let directive = part.split(':').next().unwrap_or("").trim();
+        if directive.is_empty() {
+            continue;
+        }
+        if !BLOCKING_ROBOTS_DIRECTIVES.contains(&directive) {
+            continue;
+        }
+        if !blocking.iter().any(|d| d == directive) {
+            blocking.push(directive.to_string());
+        }
+    }
+    if blocking.is_empty() {
+        return out;
+    }
+    out.push(
+        Finding::new(
+            "seo/is-crawlable",
+            FAMILY,
+            Severity::Info,
+            format!(
+                "The page's own <meta name=\"robots\"> blocks indexing: {}.",
+                blocking.join(", ")
+            ),
+            "If the page should be indexed, remove the blocking directive from its <meta name=\"robots\"> tag.",
+        )
+        .with_location("head > meta[name=\"robots\"]"),
+    );
+    out
+}
+
+/// SEO-22 — the `hreflang` values have to be language codes.
+///
+/// Lighthouse checks the language against a list of real languages and the
+/// href against "is it absolute". We check the language against the shape
+/// BCP 47 requires (`en`, `en-US`, `zh-Hant-TW`, `x-default`) — we do not
+/// carry the ISO 639 registry, so a well-formed code that names no language
+/// slips through.
+pub fn hreflang_invalid_rule(doc: &Doc) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (_, snippet) in doc.select("link") {
+        let Some(rel) = attr_of(&snippet, "rel") else {
+            continue;
+        };
+        if !rel.trim().eq_ignore_ascii_case("alternate") {
+            continue;
+        }
+        let Some(hreflang) = attr_of(&snippet, "hreflang") else {
+            continue;
+        };
+        let lang = hreflang.trim().to_string();
+        if lang.is_empty() {
+            continue;
+        }
+        if !is_valid_language_code(&lang) {
+            out.push(
+                Finding::new(
+                    "seo/hreflang-invalid",
+                    FAMILY,
+                    Severity::Warning,
+                    format!("The hreflang value \"{lang}\" is not a valid language code."),
+                    "Use a language code such as \"en\" or \"en-US\", or \"x-default\" for the fallback.",
+                )
+                .with_location(format!(
+                    "head > link[rel=\"alternate\"][hreflang=\"{lang}\"]"
+                )),
+            );
+            continue;
+        }
+        let Some(href) = attr_of(&snippet, "href") else {
+            continue;
+        };
+        let href = href.trim();
+        if href.starts_with("http://") || href.starts_with("https://") {
+            continue;
+        }
+        out.push(
+            Finding::new(
+                "seo/hreflang-invalid",
+                FAMILY,
+                Severity::Warning,
+                format!("The hreflang link for \"{lang}\" points at a relative URL."),
+                "Point the hreflang link at an absolute URL — \"https://example.com/en/page\".",
+            )
+            .with_location(format!(
+                "head > link[rel=\"alternate\"][hreflang=\"{lang}\"]"
+            )),
+        );
+    }
+    out
+}
+
+/// SEO-23 — the page has to say what encoding it is in.
+///
+/// Without a charset the browser guesses, and a guess that comes out wrong
+/// turns every quotation mark and every Chinese character on the page into
+/// garbage. A charset in the response header counts as well — that is where
+/// it usually lives.
+pub fn charset_missing_rule(doc: &Doc, page: &Page) -> Vec<Finding> {
+    if let Some(content_type) = page.header("content-type") {
+        if has_charset(content_type) {
+            return Vec::new();
+        }
+    }
+    for (_, snippet) in doc.select("meta") {
+        if attr_of(&snippet, "charset").is_some() {
+            return Vec::new();
+        }
+        let Some(http_equiv) = attr_of(&snippet, "http-equiv") else {
+            continue;
+        };
+        if !http_equiv.trim().eq_ignore_ascii_case("content-type") {
+            continue;
+        }
+        let content = attr_of(&snippet, "content").unwrap_or_default();
+        if has_charset(&content) {
+            return Vec::new();
+        }
+    }
+    vec![Finding::new(
+        "seo/charset-missing",
+        FAMILY,
+        Severity::Warning,
+        "The page does not declare its character encoding.",
+        "Add <meta charset=\"utf-8\"> as the first element in <head> — without it the browser guesses, and a wrong guess turns the whole page into garbage.",
+    )
+    .with_example("<meta charset=\"utf-8\">")
+    .with_location("head > meta[charset]")]
+}
+
+/// Does this value declare a character encoding?
+fn has_charset(value: &str) -> bool {
+    value.to_ascii_lowercase().contains("charset=")
+}
+
+/// SEO-24 — the page has to declare a viewport.
+///
+/// Without one the phone renders the page at desktop width and then
+/// shrinks it, which makes the text unreadable. With one that pins a fixed
+/// width the page does not scale to the screen at all.
+pub fn viewport_rule(doc: &Doc) -> Vec<Finding> {
+    let Some(viewport) = doc.meta_first("viewport") else {
+        return vec![Finding::new(
+            "seo/viewport",
+            FAMILY,
+            Severity::Warning,
+            "The page has no viewport meta tag, so a phone renders it at desktop width.",
+            "Add a viewport meta tag so the page scales to the screen.",
+        )
+        .with_example("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+        .with_location("head > meta[name=\"viewport\"]")];
+    };
+    if viewport.trim().is_empty() {
+        return vec![Finding::new(
+            "seo/viewport",
+            FAMILY,
+            Severity::Warning,
+            "The page has no viewport meta tag, so a phone renders it at desktop width.",
+            "Add a viewport meta tag so the page scales to the screen.",
+        )
+        .with_example("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+        .with_location("head > meta[name=\"viewport\"]")];
+    }
+    if !viewport_has_device_width(&viewport) {
+        return vec![Finding::new(
+            "seo/viewport",
+            FAMILY,
+            Severity::Warning,
+            "The viewport meta tag does not include width=device-width.",
+            "Set the viewport to \"width=device-width, initial-scale=1\" so the page scales to the screen.",
+        )
+        .with_location("head > meta[name=\"viewport\"]")];
+    }
+    Vec::new()
+}
+
+/// Does the viewport content ask for the device width?
+///
+/// `width=device-width` may be written with spaces around the `=`, and the
+/// value may carry other parameters after it.
+fn viewport_has_device_width(content: &str) -> bool {
+    let lower = content.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(idx) = rest.find("width") {
+        let after = &rest[idx + "width".len()..];
+        let trimmed = after.trim_start();
+        if let Some(after_eq) = trimmed.strip_prefix('=') {
+            let value = after_eq.trim_start();
+            if value.starts_with("device-width") {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
+}
+
+/// SEO-25 — images need their dimensions.
+///
+/// A browser that does not know how big an image is reserves nothing for
+/// it, and the page jumps when the image arrives. That jump is the layout
+/// shift a reader feels, and it is the largest single contributor to a bad
+/// Core Web Vitals score.
+pub fn img_dimensions_rule(doc: &Doc) -> Vec<Finding> {
+    let missing = doc
+        .select("img")
+        .iter()
+        .filter(|(_, snippet)| {
+            attr_of(snippet, "width").is_none() || attr_of(snippet, "height").is_none()
+        })
+        .count();
+    if missing == 0 {
+        return Vec::new();
+    }
+    vec![Finding::new(
+        "seo/img-dimensions-missing",
+        FAMILY,
+        Severity::Warning,
+        format!("{missing} <img> element(s) have no width and height attributes."),
+        "Give every image an explicit width and height (or an aspect-ratio) so the browser reserves its space before the image arrives.",
+    )
+    .with_example("<img src=\"chart.png\" alt=\"Quarterly revenue chart\" width=\"640\" height=\"480\">")
+    .with_location("body > img")]
+}
+
+/// SEO-26 — robots.txt can keep the page out of reach.
+///
+/// This is the failure nobody notices: the page says "index me", the site
+/// links to it, and robots.txt says no. The page never gets fetched, so
+/// nothing about it is ever wrong — it is simply never seen.
+///
+/// Only the generic group (`User-agent: *`) is read here. The named groups
+/// are the AI crawlers' business, and `aeo/ai-crawler-blocked` has them.
+pub fn robots_blocked_rule(page: &Page, robots_txt: Option<&str>) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let Some(robots_txt) = robots_txt else {
+        return out;
+    };
+    let Some(blocked) = robots_disallows(robots_txt, &path_of(&page.url)) else {
+        return out;
+    };
+    out.push(
+        Finding::new(
+            "seo/robots-blocked",
+            FAMILY,
+            Severity::Error,
+            format!(
+                "robots.txt disallows this page, so a crawler will not fetch it: \"{blocked}\"."
+            ),
+            "Remove the rule from robots.txt, or accept that the page stays out of the index.",
+        )
+        .with_location("robots.txt"),
+    );
+    out
+}
+
+/// The robots.txt rule that blocks this path, if any.
+///
+/// RFC 9309: among the rules that match, the longest pattern wins, and an
+/// `Allow` wins a tie. A pattern matches by prefix, `*` standing for any
+/// run of characters and a trailing `$` anchoring the end.
+fn robots_disallows(robots_txt: &str, path: &str) -> Option<String> {
+    let lower = robots_txt.to_lowercase();
+    let directives = crate::rules::aeo::robots_section(&lower, "*")?;
+    let mut best: Option<(String, bool)> = None;
+    for (key, value) in directives {
+        if key != "allow" && key != "disallow" {
+            continue;
+        }
+        let pattern = value.trim().to_string();
+        // An empty `Disallow:` allows everything, so it blocks nothing.
+        if pattern.is_empty() {
+            continue;
+        }
+        if !pattern_matches(&pattern, path) {
+            continue;
+        }
+        let allow = key == "allow";
+        match &best {
+            None => best = Some((pattern, allow)),
+            Some((best_pattern, best_allow)) => {
+                if pattern.len() > best_pattern.len()
+                    || (pattern.len() == best_pattern.len() && allow && !*best_allow)
+                {
+                    best = Some((pattern, allow));
+                }
+            }
+        }
+    }
+    match best {
+        Some((_, true)) | None => None,
+        Some((pattern, _)) => Some(format!("Disallow: {pattern}")),
+    }
+}
+
+/// Does a robots.txt pattern match this path?
+fn pattern_matches(pattern: &str, path: &str) -> bool {
+    let anchored = pattern.ends_with('$');
+    let body = if anchored {
+        &pattern[..pattern.len() - 1]
+    } else {
+        pattern
+    };
+    let mut expression = String::from("^");
+    for ch in body.chars() {
+        match ch {
+            '*' => expression.push_str(".*"),
+            c if ".+?^$|()[]{}".contains(c) => {
+                expression.push('\\');
+                expression.push(c);
+            }
+            '\\' => {
+                expression.push_str("\\\\");
+            }
+            c => expression.push(c),
+        }
+    }
+    if anchored {
+        expression.push('$');
+    }
+    match regex::Regex::new(&expression) {
+        Ok(re) => re.is_match(path),
+        Err(_) => false,
+    }
+}
+
+/// The path part of a URL — what robots.txt patterns are matched against.
+fn path_of(url: &str) -> String {
+    let without_scheme = strip_scheme(url);
+    let Some(slash) = without_scheme.find('/') else {
+        return "/".to_string();
+    };
+    let rest = &without_scheme[slash..];
+    let cut = rest.find(['?', '#']).unwrap_or(rest.len());
+    rest[..cut].to_string()
+}
+
+/// Drop the scheme from the front of a URL.
+fn strip_scheme(url: &str) -> &str {
+    let Some(idx) = url.find("://") else {
+        return url;
+    };
+    let scheme = &url[..idx];
+    let mut chars = scheme.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() => {
+            if chars.all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-') {
+                return &url[idx + 3..];
+            }
+        }
+        _ => {}
+    }
+    url
+}
+
+/// Is this link a link to the page itself?
+///
+/// A jump link (`#section`) and a link that spells out the page's own URL
+/// are not links to somewhere else, so the link-text rule stays quiet about
+/// them.
+fn is_self_link(href: &str, page_url: &str) -> bool {
+    if href.starts_with('#') {
+        return true;
+    }
+    let target = href.split('#').next().unwrap_or("").trim();
+    if target.is_empty() {
+        return true;
+    }
+    let self_url = page_url.split('#').next().unwrap_or("").trim();
+    if target == self_url {
+        return true;
+    }
+    if !target.starts_with('/') {
+        return false;
+    }
+    let Some(origin) = origin_of(self_url) else {
+        return false;
+    };
+    format!("{origin}{target}") == self_url
+}
+
+/// The scheme and host of a URL — `https://example.com`.
+fn origin_of(url: &str) -> Option<String> {
+    let idx = url.find("://")?;
+    let scheme = &url[..idx];
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-') {
+        return None;
+    }
+    let rest = &url[idx + 3..];
+    let end = rest.find('/').unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    Some(url[..idx + 3 + end].to_string())
+}
+
+/// Is this a language code we can accept?
+///
+/// The shape BCP 47 asks for: a language, optionally a script, optionally a
+/// region — plus `x-default`, which is not a language but is the one
+/// fallback a page may declare.
+fn is_valid_language_code(value: &str) -> bool {
+    let v = value.to_lowercase();
+    if v == "x-default" {
+        return true;
+    }
+    // language[-script][-region]
+    let mut parts = v.split('-');
+    let Some(language) = parts.next() else {
+        return false;
+    };
+    if !(2..=3).contains(&language.len()) || !language.chars().all(|c| c.is_ascii_lowercase()) {
+        return false;
+    }
+    let rest: Vec<&str> = parts.collect();
+    let mut index = 0;
+    if rest.len() > index && rest[index].len() == 4 && rest[index].chars().all(|c| c.is_ascii_lowercase())
+    {
+        index += 1;
+    }
+    if rest.len() > index {
+        let region = rest[index];
+        let ok = (region.len() == 2 && region.chars().all(|c| c.is_ascii_lowercase()))
+            || (region.len() == 3 && region.chars().all(|c| c.is_ascii_digit()));
+        if !ok {
+            return false;
+        }
+        index += 1;
+    }
+    rest.len() == index
 }

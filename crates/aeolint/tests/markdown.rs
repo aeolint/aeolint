@@ -27,8 +27,8 @@ fn report() -> JsonReport {
             warning: 0,
             info: 0,
         },
-        rules_total: 40,
-        rules_checked: 40,
+        rules_total: 48,
+        rules_checked: 48,
         response: ResponseInfo {
             status: 200,
             headers: Default::default(),
@@ -73,7 +73,7 @@ fn report() -> JsonReport {
 const EXPECTED: &str = "\
 # AEOLint report — https://example.com
 
-Score 88/100 (B) · 1 of 40 rules fired · Errors 1 · Warnings 0 · Infos 0
+Score 88/100 (B) · 1 of 48 rules fired · Errors 1 · Warnings 0 · Infos 0
 
 ## Errors (1)
 
@@ -97,7 +97,7 @@ fn the_brief_opens_with_the_target_and_the_score() {
     assert_eq!(lines.next().unwrap(), "");
     assert_eq!(
         lines.next().unwrap(),
-        "Score 88/100 (B) · 1 of 40 rules fired · Errors 1 · Warnings 0 · Infos 0"
+        "Score 88/100 (B) · 1 of 48 rules fired · Errors 1 · Warnings 0 · Infos 0"
     );
 }
 
@@ -178,7 +178,7 @@ fn a_report_without_findings_has_no_sections() {
     assert_eq!(
         md,
         "# AEOLint report — https://example.com\n\n\
-         Score 100/100 (A) · 0 of 40 rules fired · Errors 0 · Warnings 0 · Infos 0\n"
+         Score 100/100 (A) · 0 of 48 rules fired · Errors 0 · Warnings 0 · Infos 0\n"
     );
     assert!(!md.contains("## Errors"));
     assert!(!md.contains("## Warnings"));
@@ -219,8 +219,8 @@ fn the_rule_registry_covers_every_rule_the_engine_can_fire() {
 #[test]
 fn the_rule_totals_match_the_presets() {
     // The TypeScript engine's `rulesForPreset` — the two must agree.
-    assert_eq!(rules_for_preset(Preset::Recommended), 40);
-    assert_eq!(rules_for_preset(Preset::Seo), 19);
+    assert_eq!(rules_for_preset(Preset::Recommended), 48);
+    assert_eq!(rules_for_preset(Preset::Seo), 27);
     assert_eq!(rules_for_preset(Preset::Aeo), 21);
 }
 

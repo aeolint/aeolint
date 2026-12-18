@@ -42,6 +42,14 @@ pub const RULES: &[(&str, &str)] = &[
     ("seo/opengraph-image-svg", seo::FAMILY),
     ("seo/opengraph-url-mismatch", seo::FAMILY),
     ("seo/twitter-card-missing", seo::FAMILY),
+    ("seo/link-text", seo::FAMILY),
+    ("seo/crawlable-anchors", seo::FAMILY),
+    ("seo/is-crawlable", seo::FAMILY),
+    ("seo/hreflang-invalid", seo::FAMILY),
+    ("seo/charset-missing", seo::FAMILY),
+    ("seo/viewport", seo::FAMILY),
+    ("seo/img-dimensions-missing", seo::FAMILY),
+    ("seo/robots-blocked", seo::FAMILY),
     // ---- AEO / GEO family: the increment for the AI era ----
     ("aeo/ai-crawler-blocked", aeo::FAMILY),
     ("aeo/ai-crawler-not-allowed", aeo::FAMILY),
@@ -86,7 +94,7 @@ pub fn rules_for_preset(preset: Preset) -> usize {
 /// The site-level rules, in execution order.
 ///
 /// They live in their own registry because they have their own denominator:
-/// a page audit runs 39 rules, a site scan runs those 39 **plus** these.
+/// a page audit runs 48 rules, a site scan runs those 48 **plus** these.
 /// Mixing them into one list would make "N of M rules fired" mean different
 /// things depending on what was scanned.
 pub const SITE_RULES: &[(&str, &str)] = &[
@@ -155,10 +163,21 @@ pub fn run_all(
     let mut findings = Vec::new();
 
     if config.family_enabled(seo::FAMILY, preset) {
+        // The robots.txt body, when it is there. "Present" means the body
+        // came back **and** it is not an HTML error page wearing a 200
+        // status code — the same test the TypeScript engine applies.
+        //
+        // The body itself is passed on, not just a yes/no: `seo/robots-blocked`
+        // has to know what the file says about this page.
+        let robots_txt = if site.resources.has_robots_content() {
+            site.resources.robots_txt.as_deref()
+        } else {
+            None
+        };
         findings.extend(seo::run(
             &doc,
             &site.page,
-            site.resources.has_robots_content(),
+            robots_txt,
             site.resources.has_sitemap_content(),
         ));
     }

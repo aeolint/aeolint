@@ -207,6 +207,26 @@ pub fn outer_html(el: &scraper::ElementRef) -> String {
     out
 }
 
+/// Does the element carry an inline event handler (`onclick` and friends)?
+///
+/// An anchor without an `href` is a placeholder per the HTML spec — unless
+/// a script is attached to it, in which case it is the link for a human and
+/// nothing at all for a crawler.
+pub fn has_event_handler(snippet: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r#"(?i)\b([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
+            .expect("valid regex")
+    });
+    for cap in re.captures_iter(snippet) {
+        let name = cap.get(1).map(|m| m.as_str()).unwrap_or_default();
+        if name.to_ascii_lowercase().starts_with("on") {
+            return true;
+        }
+    }
+    false
+}
+
 /// Extract an attribute from a raw HTML snippet.
 pub fn attr_of(snippet: &str, attr: &str) -> Option<String> {    static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {

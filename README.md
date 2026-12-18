@@ -178,6 +178,17 @@ one side, the other still passes its own test, and the link stops opening.
 | `seo/http-status` | Error | The final response status is 2xx — auditing a 404 audits the error page. |
 | `seo/x-robots-tag` | Info | The `X-Robots-Tag` response header does not say `noindex` / `nofollow`. |
 | `seo/link-canonical-conflict` | Error | The `Link: rel=canonical` header and the page's `<link rel="canonical">` name the same URL. |
+| `seo/opengraph-image-svg` | Warning | `og:image` points at a raster image — sharing platforms do not render SVG. |
+| `seo/opengraph-url-mismatch` | Warning | `og:url` and the canonical link point at the same URL. |
+| `seo/twitter-card-missing` | Warning | The page has a `twitter:card`. |
+| `seo/link-text` | Warning | Link text says where the link leads — not "click here". Lighthouse's table, plus a Chinese one of our own. |
+| `seo/crawlable-anchors` | Warning | The links a crawler cannot follow: a `javascript:` URL, an empty `href`, a link that only works through a script, a `file:` URL. |
+| `seo/is-crawlable` | Info | The page's own `<meta name="robots">` does not block indexing. The header half is `seo/x-robots-tag`. |
+| `seo/hreflang-invalid` | Warning | The `hreflang` values are language codes (`en`, `en-US`, `x-default`) and point at absolute URLs. |
+| `seo/charset-missing` | Warning | The page declares its character encoding — in the markup or in the `Content-Type` header. |
+| `seo/viewport` | Warning | The page declares a viewport, and it includes `width=device-width`. |
+| `seo/img-dimensions-missing` | Warning | Every `<img>` carries a `width` and a `height`, so the page does not jump while the image loads. |
+| `seo/robots-blocked` | Error | `robots.txt` does not disallow this page — the failure nobody notices, because the page is simply never fetched. |
 
 ### Module B — AEO / GEO (the AI-era increment)
 
@@ -258,7 +269,7 @@ they are worth checking. Hub pages are the authority half of the same graph —
 inside one site the domain authority is identical for every page, so a hub is
 informational only.
 
-These rules have their own denominator: a page audit runs 39 rules, a site scan
+These rules have their own denominator: a page audit runs 48 rules, a site scan
 runs those 39 **plus** these 16. The report says both.
 
 ### The rules are written against the official behavior, not against folklore
