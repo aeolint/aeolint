@@ -41,6 +41,14 @@ enum Command {
         /// Cannot be combined with --json.
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
+        /// Print a share link with the report in it.
+        ///
+        /// The report is compressed into the URL itself — no server, no
+        /// expiry, the same link on every machine. A real report makes a
+        /// link of roughly 1 KB; past 3000 characters the CLI says so and
+        /// points at the web app, which stores a snapshot instead.
+        #[arg(long)]
+        share: bool,
         /// Path to aeolint.config.json / aeolint.config.toml.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -96,14 +104,6 @@ enum Command {
         /// Write the crawled site map to this file (site.json).
         #[arg(long)]
         save_site: Option<PathBuf>,
-        /// Print a share link with the report in it.
-        ///
-        /// The report is compressed into the URL itself — no server, no
-        /// expiry, the same link on every machine. A real report makes a
-        /// link of roughly 1 KB; past 3000 characters the CLI says so and
-        /// points at the web app, which stores a snapshot instead.
-        #[arg(long)]
-        share: bool,
         /// Path to aeolint.config.json / aeolint.config.toml.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -148,13 +148,13 @@ fn main() -> Result<()> {
             preset,
             json,
             markdown,
+            share,
             config,
             fail_under,
             query,
             check_links,
             link_status,
         } => {
-        Command::Check { target, preset, json, markdown, share, config, fail_under } => {
             let preset = Preset::parse(&preset)?;
 
             // Determine where to search for a config file.
@@ -363,6 +363,8 @@ fn link_statuses(
     }
 
     Ok(statuses)
+}
+
 /// Print the share link for a report.
 ///
 /// The link carries the report itself, so there is nothing to store and
