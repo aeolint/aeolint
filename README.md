@@ -68,6 +68,17 @@ Emit a Markdown brief for another agent to act on:
 aeolint check https://example.com --markdown
 ```
 
+Print a share link — the report itself, compressed into the URL:
+
+```bash
+aeolint check https://example.com --share
+```
+
+No server, no storage, no expiry: the link *is* the data. The same link
+opens on any machine, and the report page can render it without asking
+anything. Past 3000 characters the CLI says so and points at the web app,
+which stores a snapshot instead.
+
 Crawl a site and audit it as a whole — the link graph, the sitemap, and the
 site-level consistency rules:
 
@@ -90,6 +101,7 @@ aeolint init
 | `--markdown` | Emit a Markdown report brief, written for an agent to act on. Cannot be combined with `--json`. |
 | `--config <path>` | Use a specific `aeolint.config.json` / `aeolint.config.toml`. |
 | `--fail-under <score>` | Exit with code 1 when the score drops below this value. |
+| `--share` | Print a share link with the report in it. |
 
 `aeolint scan` adds:
 
@@ -111,6 +123,29 @@ aeolint init
 
 The site-level rules belong to neither `seo` nor `aeo` — they need the whole
 site as input — so they run under `recommended` only.
+
+### The share link
+
+```text
+report JSON → deflate-raw → base64url → ?r=
+```
+
+The JSON is compact and its **key order is the format** — `target`, `score`,
+`grade`, `counts`, `findings`, `rulesTotal`, `rulesChecked`, `preset`. The
+TypeScript CLI builds the same order, and the browser builds the same order.
+
+The compression is **our own deterministic DEFLATE encoder**, not the
+platform's: zlib's output changed between versions, and "compress it the
+usual way" is not a stable contract. A share link has to be the same string
+everywhere. The browser reads it back with the native
+`DecompressionStream('deflate-raw')` — decoding is deterministic, so any
+valid deflate stream will do.
+
+The expected bytes live in **one** file —
+[`aeolint/sdk/fixtures/share-vector.json`](https://github.com/aeolint/sdk/blob/main/fixtures/share-vector.json) —
+and all three engines (this CLI, the TypeScript CLI, the web app) measure
+themselves against it. Two copies of a pinned string drift silently: change
+one side, the other still passes its own test, and the link stops opening.
 
 ### Exit codes
 
