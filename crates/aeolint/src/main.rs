@@ -104,6 +104,21 @@ enum Command {
         /// Write the crawled site map to this file (site.json).
         #[arg(long)]
         save_site: Option<PathBuf>,
+        /// The questions to check coverage against. Repeatable.
+        ///
+        /// 给了 query，词面层就上场：在抓下来的页面上建一份 BM25 索引，
+        /// 跑这些 query，说清谁被检索到、命中了哪些词、缺哪些词，
+        /// 再据此判覆盖面（有没有一篇全覆盖、有没有多篇在抢）。
+        ///
+        /// 这一层只在原生 CLI 里 —— 索引要词典与 mmap，进不了 wasm。
+        #[arg(long = "query")]
+        query: Vec<String>,
+        /// Where to keep the lexical index.
+        ///
+        /// 给了就把索引留在那儿，下一次可以接着用（索引谁触发谁建，
+        /// 建一次落盘共享）；不给就用临时目录，跑完删掉。
+        #[arg(long)]
+        index_dir: Option<PathBuf>,
         /// Path to aeolint.config.json / aeolint.config.toml.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -238,6 +253,11 @@ fn main() -> Result<()> {
             concurrency,
             max_depth,
             save_site,
+            query,
+            #[cfg(not(feature = "lexical"))]
+            index_dir: _,
+            #[cfg(feature = "lexical")]
+            index_dir,
             config,
             fail_under,
         } => {
@@ -271,7 +291,38 @@ fn main() -> Result<()> {
                 eprintln!("site map: {}", path.display());
             }
 
-            let report = aeolint::audit_crawl(&crawl, preset, &cfg, &AuditOptions::default())?;
+            let report = if query.is_empty() {
+                aeolint::audit_crawl(&crawl, preset, &cfg, &AuditOptions::default())?
+            } else {
+                // 这一层要索引，索引要词典与 mmap —— 没有编词典的构建里没有它。
+                #[cfg(not(feature = "lexical"))]
+                {
+                    anyhow::bail!(
+                        "this build has no lexical layer — rebuild with the `lexical` feature \
+                         (it is on by default; the wasm build turns it off)"
+                    );
+                }
+                // 索引目录：给了就留着（落盘共享），不给就用临时目录。
+                #[cfg(feature = "lexical")]
+                {
+                    let temp_dir = index_dir.is_none();
+                    let dir = index_dir.clone().unwrap_or_else(|| {
+                        std::env::temp_dir().join(format!("aeolint-index-{}", std::process::id()))
+                    });
+                    let report = aeolint::audit_crawl_with_queries(
+                        &crawl,
+                        &query,
+                        preset,
+                        &cfg,
+                        &AuditOptions::default(),
+                        &dir,
+                    )?;
+                    if temp_dir {
+                        let _ = std::fs::remove_dir_all(&dir);
+                    }
+                    report
+                }
+            };
 
             if let Some(p) = &config_path {
                 eprintln!("config: {}", p.display());

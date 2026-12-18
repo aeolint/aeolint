@@ -111,6 +111,38 @@ aeolint init
 | `--concurrency <N>` | 5 | How many pages to fetch at the same time. |
 | `--max-depth <N>` | 3 | How many levels to follow from the home page. |
 | `--save-site <path>` | — | Write the crawled site map to this file (`site.json`). |
+| `--query <text>` | — | The questions to check coverage against. Repeatable. |
+| `--index-dir <path>` | — | Where to keep the lexical index. A temporary directory by default. |
+
+#### The lexical layer — `aeolint scan --query`
+
+With `--query`, AEOLint indexes the pages it just crawled and answers the
+question directly: **which pages come back for this query, with which
+keywords**.
+
+```bash
+aeolint scan https://example.com --query "how to reset the device"
+```
+
+```
+Queries (12 pages indexed, 2 of 4 lexical rules fired):
+  "how to reset the device"
+      1. https://example.com/docs/reset  score 6.51  matched: reset, device  missing: none
+      2. https://example.com/faq           score 1.90  matched: reset           missing: device
+```
+
+The index is built **once** and shared: the query results and the coverage
+rules read the same index. `--index-dir` keeps it on disk so a later run can
+reuse it.
+
+This layer measures **lexical** reachability only — BM25 over the page text.
+It does not model ranking, semantics or anything a real engine does with the
+signal. It answers one question: *under plain word matching, can this site be
+found for this question, and does it answer it in full?*
+
+**It runs in the native CLI only.** The layer needs a dictionary (lindera's
+CJK dictionaries), threads and mmap — none of which fit in a wasm build. The
+wasm build of the engine turns it off (`--no-default-features`).
 
 ### Presets
 
@@ -270,7 +302,25 @@ inside one site the domain authority is identical for every page, so a hub is
 informational only.
 
 These rules have their own denominator: a page audit runs 48 rules, a site scan
-runs those 39 **plus** these 16. The report says both.
+runs those 48 **plus** these 16. The report says both.
+
+### Lexical rules — `aeolint scan --query`
+
+The fourth family. These need the index, and the index needs a dictionary,
+threads and mmap — so they run in the native CLI only (the wasm build turns
+the feature off).
+
+| Rule ID | Severity | What it checks |
+|---|---|---|
+| `lexical/query-uncovered` | Warning | Some page on the site covers the query in full. |
+| `lexical/query-contested` | Warning | One page owns the query — several pages do not compete for it. |
+| `lexical/query-weak-title` | Info | The matching pages claim the query's words in their title, not only in the body. |
+| `lexical/query-intent-mismatch` | Warning | The page that matches the question has the shape the question asks for — steps for a how-to, a table for a comparison. |
+
+The last one is the only place the lexical layer reaches past word matching:
+it asks whether the page has the **shape** the question implies, not whether
+it answers it. Everything else stays on the word level — which is also where
+the boundary is: this layer does not model ranking or semantics.
 
 ### The rules are written against the official behavior, not against folklore
 

@@ -19,6 +19,14 @@ pub mod score;
 pub mod share;
 pub mod site;
 
+/// 词面层：BM25 索引 + 覆盖面规则。
+///
+/// 这一层从 hitcheck 搬过来（那边原是独立仓）。它要词典、线程与 mmap，
+/// 三样都进不了 wasm，所以只在原生 CLI 里 —— 公开版的 wasm 引擎用
+/// `--no-default-features` 构建。
+#[cfg(feature = "lexical")]
+pub mod lexical;
+
 pub use config::Config;
 pub use finding::{Finding, Preset, Severity};
 pub use llms::extract_llms_links;
@@ -135,6 +143,42 @@ pub fn audit_crawl(
         pages: crawl.map.pages.len(),
         checked: rules::site_rules_count(),
         fired,
+    }))
+}
+
+/// 审一个抓下来的站，外加词面层：给几条 query，说清谁被检索到、缺哪些词。
+///
+/// 索引只建一次 —— 查询环节与覆盖面规则读的是同一份索引。
+#[cfg(feature = "lexical")]
+pub fn audit_crawl_with_queries(
+    crawl: &crawl::Crawl,
+    queries: &[String],
+    preset: Preset,
+    config: &Config,
+    opts: &AuditOptions,
+    index_dir: &std::path::Path,
+) -> anyhow::Result<JsonReport> {
+    let mut report = audit_crawl(crawl, preset, config, opts)?;
+
+    let lexical_config = lexical::LexicalConfig::default();
+    let outcome = lexical::run(&crawl.lexical, queries, index_dir, &lexical_config)?;
+    let lexical_findings = lexical::rules::run(&outcome);
+    let fired = lexical_findings.len();
+    report.findings.extend(lexical_findings);
+
+    // 分数要重算 —— 词面层的命中也算数。
+    let score = score::score(&report.findings);
+    report.score = score.value;
+    report.grade = score.grade;
+    report.counts.error = score.errors;
+    report.counts.warning = score.warnings;
+    report.counts.info = score.infos;
+
+    Ok(report.with_lexical(report::LexicalInfo {
+        pages: outcome.pages,
+        checked: lexical::lexical_rules_count(),
+        fired,
+        queries: outcome.queries,
     }))
 }
 

@@ -549,7 +549,7 @@ fn robots_rules(map: &SiteMap) -> Vec<Finding> {
 ///
 /// 为什么要分：sitemap 列的是**要被收录的页面**。
 /// 把 llms.txt 放进去是错的，要求它必须放进去也是错的。
-fn looks_like_page(url: &str) -> bool {
+pub(crate) fn looks_like_page(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or(url);
     let path = path.split('#').next().unwrap_or(path);
     let last = path.rsplit('/').next().unwrap_or("");

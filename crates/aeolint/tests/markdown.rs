@@ -66,6 +66,7 @@ fn report() -> JsonReport {
             ),
         ],
         site: None,
+        lexical: None,
     }
 }
 

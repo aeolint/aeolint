@@ -100,7 +100,14 @@ pub fn site_key(url: &str) -> String {
         Some((p, q)) => (p, Some(q)),
         None => (path_and_query, None),
     };
-    let path = if path.len() > 1 {
+    let path = if path.is_empty() {
+        // 空的路径就是根路径 —— `https://x.com` 与 `https://x.com/` 是同一页。
+        //
+        // 不归一的话，首页会被抓两遍（一次是地址本身，一次是 sitemap 里的
+        // 带斜杠写法），于是同一页在图里出现两次：链接图的入链数翻倍，
+        // 还会报出「两页标题重复」这种根本不存在的重复。
+        "/"
+    } else if path.len() > 1 {
         path.trim_end_matches('/')
     } else {
         path
@@ -178,9 +185,12 @@ mod tests {
     }
 
     #[test]
-    fn site_key_drops_trailing_slash_but_keeps_root() {
+    fn site_key_drops_trailing_slash_and_normalizes_the_root() {
         assert_eq!(site_key("https://example.com/a/"), "https://example.com/a");
         assert_eq!(site_key("https://example.com/"), "https://example.com/");
+        // 空路径就是根路径 —— 这两个写法是同一页
+        assert_eq!(site_key("https://example.com"), "https://example.com/");
+        assert_eq!(site_key("https://example.com"), site_key("https://example.com/"));
     }
 
     #[test]
@@ -198,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn variant_key_drops_www_but_site_key_keeps_it() {
+    fn variant_key_drops_www() {
         assert_eq!(
             variant_key("https://www.example.com/a"),
             variant_key("https://example.com/a")

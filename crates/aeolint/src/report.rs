@@ -38,6 +38,30 @@ pub struct JsonReport {
     /// 站点级扫描的账 —— 单页审计时没有这一块。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<SiteInfo>,
+    /// 词面层的账 —— 只有给了 query、并且跑了词面层才有这一块。
+    #[cfg(feature = "lexical")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lexical: Option<LexicalInfo>,
+}
+
+/// 词面层的账。
+///
+/// 这一块只在**原生 CLI** 里出现：词面层要索引，索引要词典与 mmap，
+/// 那三样东西进不了 wasm，公开版的 wasm 引擎里没有这一层。
+/// 所以两个 CLI 的 `--json` 在「不带 query 的整站扫描」上逐字一致，
+/// 带了 query 就只有原生 CLI 多这一块 —— 这是能力的有无，不是形状的分歧。
+#[cfg(feature = "lexical")]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LexicalInfo {
+    /// 索引里有多少页。
+    pub pages: usize,
+    /// 词面规则一共多少条。
+    pub checked: usize,
+    /// 其中命中了多少条。
+    pub fired: usize,
+    /// 每条 query 的结果：谁被检索到、命中了哪些词、缺哪些词。
+    pub queries: Vec<crate::lexical::QueryOutcome>,
 }
 
 /// 站点级扫描的账。
@@ -111,12 +135,21 @@ impl JsonReport {
             page,
             findings,
             site: None,
+            #[cfg(feature = "lexical")]
+            lexical: None,
         }
     }
 
     /// Attach the site-level accounting.
     pub fn with_site(mut self, info: SiteInfo) -> Self {
         self.site = Some(info);
+        self
+    }
+
+    /// Attach the lexical accounting.
+    #[cfg(feature = "lexical")]
+    pub fn with_lexical(mut self, info: LexicalInfo) -> Self {
+        self.lexical = Some(info);
         self
     }
 }
@@ -191,6 +224,53 @@ pub fn render_terminal(report: &JsonReport) -> String {
         }
     }
 
+    #[cfg(feature = "lexical")]
+    if let Some(lexical) = &report.lexical {
+        out.push_str(&render_lexical_terminal(lexical));
+    }
+
+    out
+}
+
+/// The lexical section of the terminal report.
+#[cfg(feature = "lexical")]
+fn render_lexical_terminal(lexical: &LexicalInfo) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "Queries ({} pages indexed, {} of {} lexical rules fired):\n",
+        lexical.pages, lexical.fired, lexical.checked
+    ));
+    out.push_str(&format!("{}\n", "-".repeat(40)));
+    for q in &lexical.queries {
+        out.push_str(&format!("  \"{}\"\n", q.query));
+        if q.hits.is_empty() {
+            out.push_str("      no page matched\n\n");
+            continue;
+        }
+        for hit in &q.hits {
+            let matched = if hit.matched.is_empty() {
+                "none".to_string()
+            } else {
+                hit.matched.join(", ")
+            };
+            let missing = if hit.missing.is_empty() {
+                "none".to_string()
+            } else {
+                hit.missing.join(", ")
+            };
+            out.push_str(&format!(
+                "      {}. {}  score {:.2}  matched: {}  missing: {}\n",
+                hit.rank, hit.url, hit.score, matched, missing
+            ));
+        }
+        if q.contested {
+            out.push_str(&format!(
+                "      contested by {} pages\n",
+                q.contenders.len()
+            ));
+        }
+        out.push('\n');
+    }
     out
 }
 
@@ -271,6 +351,62 @@ pub fn render_markdown(report: &JsonReport) -> String {
         }
     }
 
+    #[cfg(feature = "lexical")]
+    if let Some(lexical) = &report.lexical {
+        out.push_str(&render_lexical_markdown(lexical));
+    }
+
+    out
+}
+
+/// The lexical section of the Markdown brief.
+///
+/// 每条 query 一小节：命中了哪些页、命中了哪些词、缺哪些词。
+/// 这是「指定 query，expect 返回页面（kw）」在人读的那一面。
+#[cfg(feature = "lexical")]
+fn render_lexical_markdown(lexical: &LexicalInfo) -> String {
+    let mut out = String::new();
+    out.push_str("\n## Queries\n\n");
+    for q in &lexical.queries {
+        let status = match q.status {
+            crate::lexical::QueryStatus::Full => "covered",
+            crate::lexical::QueryStatus::Partial => "partly covered",
+            crate::lexical::QueryStatus::Miss => "not covered",
+        };
+        out.push_str(&format!("### \"{}\" — {status}\n\n", q.query));
+        if q.hits.is_empty() {
+            out.push_str("- No page on the site matched.\n\n");
+            continue;
+        }
+        for hit in &q.hits {
+            let matched = if hit.matched.is_empty() {
+                "none".to_string()
+            } else {
+                hit.matched.join(", ")
+            };
+            let missing = if hit.missing.is_empty() {
+                "none".to_string()
+            } else {
+                hit.missing.join(", ")
+            };
+            let weak = if hit.weak.is_empty() {
+                String::new()
+            } else {
+                format!(" — weak: {}", hit.weak.join(", "))
+            };
+            out.push_str(&format!(
+                "- {}. {} — score {:.2} — matched: {matched} — missing: {missing}{weak}\n",
+                hit.rank, hit.url, hit.score
+            ));
+        }
+        if q.contested {
+            out.push_str(&format!(
+                "- Contested: {} pages compete for this query.\n",
+                q.contenders.len()
+            ));
+        }
+        out.push('\n');
+    }
     out
 }
 

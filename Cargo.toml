@@ -20,6 +20,13 @@ regex = "1"
 scraper = "0.20"
 ureq = { version = "2", features = ["tls"] }
 toml = "0.8"
+# 词面层（BM25 索引）要的三样东西：tantivy 本身、lindera 的分词器、
+# lindera 的 tantivy 适配。词典是编译期内嵌的，中日韩四套词典占二进制的 95%。
+# 这几个包进不了 wasm（线程 + mmap + 词典体积），所以词面层只在原生 CLI 里。
+tantivy = { version = "0.27", features = ["mmap", "stopwords", "lz4-compression"] }
+lindera = { version = "7.4.2", default-features = false, features = ["mmap", "analysis"] }
+lindera-tantivy = { version = "7.4.2", features = ["embed-jieba", "embed-cc-cedict", "embed-ipadic", "embed-ko-dic"] }
+ego-tree = "0.6"
 
 [profile.release]
 strip = true

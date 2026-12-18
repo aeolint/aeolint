@@ -31,6 +31,14 @@ pub struct Crawl {
     pub home: Site,
     /// 站点级规则的输入。
     pub map: SiteMap,
+    /// 词面层要索引的文档 —— 抓的时候顺手抽好，省得再解一遍 HTML。
+    ///
+    /// 为什么在抓取时抽而不是建索引时再抽：正文抽取要剔掉 script/style、
+    /// 要把图片 alt 也收进来（搜索引擎把 alt 当页面文本索引），
+    /// 这些活儿跟抓取是同一遍 HTML 上的事。抓的时候做一次，
+    /// 索引与查询读的是同一份文本。
+    #[cfg(feature = "lexical")]
+    pub lexical: Vec<crate::lexical::builder::SourceDoc>,
 }
 
 /// 抓取的范围与礼貌上限。
@@ -82,6 +90,10 @@ pub fn crawl(target: &str, opts: &CrawlOptions) -> Result<Crawl> {
     let mut pages: Vec<SitePage> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
+    // 词面层要索引的文档：跟站点图一起攒。
+    #[cfg(feature = "lexical")]
+    let mut lexical: Vec<crate::lexical::builder::SourceDoc> = Vec::new();
+
     // 首页先进来
     let home_doc = Doc::new(&home.page.html);
     let home_links = internal_links(&home_doc, &home.page.url, &scope);
@@ -95,6 +107,10 @@ pub fn crawl(target: &str, opts: &CrawlOptions) -> Result<Crawl> {
         0,
         Vec::new(),
     );
+    #[cfg(feature = "lexical")]
+    if crate::rules::site::looks_like_page(&home.page.url) {
+        lexical.push(lexical_doc(&home.page.url, &home.page.html, home_page.lang.as_deref()));
+    }
     seen.insert(site_key(&home.page.url));
     pages.push(home_page);
 
@@ -128,7 +144,7 @@ pub fn crawl(target: &str, opts: &CrawlOptions) -> Result<Crawl> {
         for f in fetched {
             let doc = Doc::new(&f.body);
             next.extend(internal_links(&doc, &f.url, &scope));
-            pages.push(page_from(
+            let page = page_from(
                 &f.url,
                 &f.status,
                 &f.headers,
@@ -137,7 +153,12 @@ pub fn crawl(target: &str, opts: &CrawlOptions) -> Result<Crawl> {
                 &scope,
                 f.hops,
                 f.chain,
-            ));
+            );
+            #[cfg(feature = "lexical")]
+            if crate::rules::site::looks_like_page(&f.url) {
+                lexical.push(lexical_doc(&f.url, &f.body, page.lang.as_deref()));
+            }
+            pages.push(page);
         }
         frontier = next;
         depth += 1;
@@ -150,7 +171,49 @@ pub fn crawl(target: &str, opts: &CrawlOptions) -> Result<Crawl> {
         robots_txt: home.resources.robots_txt.clone(),
     };
 
-    Ok(Crawl { home, map })
+    #[cfg(feature = "lexical")]
+    {
+        Ok(Crawl {
+            home,
+            map,
+            lexical,
+        })
+    }
+    #[cfg(not(feature = "lexical"))]
+    {
+        Ok(Crawl { home, map })
+    }
+}
+
+/// 一页要索引的样子：URL、语言、四段文本、结构事实。
+///
+/// 语言怎么定：页面自己声明的 `<html lang>` 优先；没声明就看正文里有没有
+/// CJK 字符（谚文 / 假名 / 汉字，三者不重叠）。分词器选错的后果很大 ——
+/// 中文页用英文分词，term 与查询对不上，每一条 query 都 miss。
+#[cfg(feature = "lexical")]
+fn lexical_doc(
+    url: &str,
+    html: &str,
+    lang: Option<&str>,
+) -> crate::lexical::builder::SourceDoc {
+    use crate::lexical::builder::SourceDoc;
+    use crate::lexical::config::{detect_lang_of, normalize_lang};
+
+    let extracted = crate::lexical::extract::extract(html).unwrap_or_default();
+    let language = match lang {
+        Some(l) if !l.trim().is_empty() => normalize_lang(l),
+        _ => detect_lang_of(&extracted.body)
+            .unwrap_or_else(|| "en".to_string()),
+    };
+    SourceDoc {
+        url: url.to_string(),
+        lang: language,
+        title: extracted.title,
+        h1: extracted.h1,
+        h2: extracted.h2,
+        body: extracted.body,
+        structure: extracted.structure,
+    }
 }
 
 /// 从一页抽出规则要用的事实。
