@@ -144,6 +144,30 @@ found for this question, and does it answer it in full?*
 CJK dictionaries), threads and mmap — none of which fit in a wasm build. The
 wasm build of the engine turns it off (`--no-default-features`).
 
+#### The dictionaries — `aeolint download`
+
+The dictionaries are the one thing that costs money **per language**: Chinese
+is 28.8 MB, Japanese 45.3 MB, Korean 81.6 MB. So which ones you install is
+an explicit decision, not something the build slips in:
+
+```bash
+aeolint download --all            # every language we know
+aeolint download --zh --ja --ko   # only these
+```
+
+They land in `$XDG_CACHE_HOME/aeolint/dictionaries/<lang>/` and are
+memory-mapped from there at run time. Without a dictionary for a language,
+the pages in that language stay out of the index — AEOLint says so rather
+than reporting "no page on this site mentions it".
+
+The download is the **source** archive (sha256 pinned), compiled locally with
+the same builder lindera uses, so the result is byte-for-byte the dictionary
+that would have been embedded. For a self-contained binary instead, build with
+`--features embed-cjk` — at 208 MB instead of 8.6 MB.
+
+See [issue #2](https://github.com/aeolint/aeolint/issues/2) for the size
+measurements and the open questions.
+
 ### Presets
 
 | Preset | Rules run | Use when |
