@@ -89,6 +89,17 @@ impl TokenizerFamily {
             _ => TokenizerFamily::Simple,
         }
     }
+
+    /// 这条分词链里有没有做词干化。
+    ///
+    /// 只有拉丁字母那条链做。中日韩不做 —— 那几门语言没有屈折变化，
+    /// 词干化只会把不同的词归成一个（"安装" 与 "安装器" 本来就是两个词）。
+    ///
+    /// 为什么要单独问一句：查询侧要同时拿到「词干」（匹配用）与
+    /// 「词面」（报告用）。只有做了词干化的链，这两者才不一样。
+    pub fn stems(&self) -> bool {
+        matches!(self, TokenizerFamily::Simple)
+    }
 }
 
 /// 语言码归一化：把 zh-CN、ZH、zh_CN 之类都收敛成小写短码，

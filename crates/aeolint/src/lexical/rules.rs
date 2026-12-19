@@ -217,6 +217,7 @@ mod tests {
             hits,
             missing_terms: vec![],
             weak_terms: vec![],
+            expansion: vec![],
             contested: false,
             contenders: vec![],
         }

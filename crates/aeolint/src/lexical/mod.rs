@@ -24,26 +24,12 @@ pub mod store;
 pub mod tokenizers;
 
 use anyhow::Result;
-use tantivy::tokenizer::TextAnalyzer;
 
 pub use config::LexicalConfig;
 
 use builder::SourceDoc;
 use contest::{contenders_of, Contender};
 use ranker::Ranker;
-
-/// 用某个 analyzer 把文本切成 term 列表。
-///
-/// 抽成独立函数是为了让「查询侧切词」和「测试里验证切词」走同一条路径，
-/// 不会出现「测试用的是另一套切法」这种假绿。
-pub fn tokenize_terms(analyzer: &mut TextAnalyzer, text: &str) -> Vec<String> {
-    let mut stream = analyzer.token_stream(text);
-    let mut out = Vec::new();
-    while let Some(token) = stream.next() {
-        out.push(token.text.to_string());
-    }
-    out
-}
 
 /// 一条 query 的命中状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -133,12 +119,14 @@ pub fn run(
         let first = ranker.search(q, &lang)?;
 
         // 站内共现：从伪相关集里挑扩展词，再查一遍
+        //
+        // 扩展词比对的是 query 的**词干** —— 站里的词也是按同一套切法切出来的。
         let expansion = expand::expansion_terms(
             &ranker,
             &first.hits,
             pages,
             &lang,
-            &all_query_terms(&first.parsed),
+            &all_query_stems(&first.parsed),
             &global,
         );
         let result = if expansion.is_empty() {
@@ -177,12 +165,20 @@ pub fn run(
 
         outcomes.push(QueryOutcome {
             query: q.clone(),
-            terms: result.parsed.terms.clone(),
+            // 报出去的是**词面**：用户自己写的那一串。
+            // 用户写 "timeouts"，报告里就该是 "timeouts"，不是内部的词干 "timeout"。
+            terms: result
+                .parsed
+                .terms
+                .iter()
+                .map(|t| t.surface.clone())
+                .collect(),
             status,
             hits,
             missing_terms: result.missing_global.clone(),
             weak_terms: result.weak_global.clone(),
-            expansion,
+            // 扩展词也报词面 —— 站里本来就在用的那个写法
+            expansion: expansion.iter().map(|e| e.surface.clone()).collect(),
             contested: contenders.len() >= 2,
             contenders,
         });
@@ -195,8 +191,11 @@ pub fn run(
     })
 }
 
-/// query 里所有参与判定的词（普通词 + 强制词 + 短语里的词）。
-fn all_query_terms(parsed: &query::ParsedQuery) -> Vec<String> {
+/// query 里所有参与判定的词（普通词 + 强制词 + 短语里的词）的**词干**。
+///
+/// 要词干不要词面：这一份是拿去跟站里的词比对的，
+/// 而站里的词与索引里存的都按同一套切法切过。
+fn all_query_stems(parsed: &query::ParsedQuery) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for t in parsed
         .terms
@@ -204,8 +203,8 @@ fn all_query_terms(parsed: &query::ParsedQuery) -> Vec<String> {
         .chain(parsed.required.iter())
         .chain(parsed.phrases.iter().flatten())
     {
-        if !out.contains(t) {
-            out.push(t.clone());
+        if !out.contains(&t.stem) {
+            out.push(t.stem.clone());
         }
     }
     out

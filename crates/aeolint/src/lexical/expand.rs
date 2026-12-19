@@ -45,15 +45,29 @@ const MIN_PR_COUNT: usize = 2;
 /// 低于 1：扩展词只是**把候选捞上来**，不该把原词的命中挤下去。
 pub const EXPANSION_WEIGHT: f32 = 0.3;
 
+/// 一个扩展词：两副面孔。
+///
+/// 词干拿去检索（索引里存的是词干），词面拿去写报告
+/// （用户看见的应该是站里原来就在用的那个写法，不是内部词干）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expansion {
+    /// 词干：拿去跟索引里的 term 对。
+    pub stem: String,
+    /// 词面：站里原文的写法，报告里给人看。
+    pub surface: String,
+}
+
 /// 全站每个词出现多少次。
 ///
 /// 用来把「伪相关集里常见」和「**站内**到处都常见」分开：
 /// 一个词在全站都常见（页脚的「版权所有」），它对这一条 query 就没有信息量。
+///
+/// 这里数的是**词干**：与伪相关集里数的、以及与索引里存的，都是同一套。
 pub fn global_counts(ranker: &Ranker, pages: &[SourceDoc], lang: &str) -> HashMap<String, usize> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for page in pages {
         for term in ranker.analyze(&page.body, lang) {
-            *counts.entry(term).or_insert(0) += 1;
+            *counts.entry(term.stem).or_insert(0) += 1;
         }
     }
     counts
@@ -63,6 +77,9 @@ pub fn global_counts(ranker: &Ranker, pages: &[SourceDoc], lang: &str) -> HashMa
 ///
 /// 打分用「集中在伪相关集里的程度」：在伪相关集里出现得多、在全站出现得少的词排前面。
 /// 这就是 RM3 的相关性模型 —— 不是「哪个词最常见」，是「哪个词是这几篇特有的」。
+///
+/// `query_terms` 是 query 的**词干**：扩展词与它撞上就说明是同一个词，
+/// 不能既当扩展词又当原词。
 pub fn expansion_terms(
     ranker: &Ranker,
     hits: &[Hit],
@@ -70,7 +87,11 @@ pub fn expansion_terms(
     lang: &str,
     query_terms: &[String],
     global: &HashMap<String, usize>,
-) -> Vec<String> {
+) -> Vec<Expansion> {
+    // 词干 → 词面：同一套统计按词干算，报告按词面写。
+    // 同一个词干可能有多种写法，取**第一次**出现的那个 ——
+    // 与 query 那边同一个规矩：先写的那个才是用户最先想说的那个。
+    let mut surfaces: HashMap<String, String> = HashMap::new();
     let mut pr_counts: HashMap<String, usize> = HashMap::new();
     for hit in hits.iter().take(PSEUDO_RELEVANT_K) {
         let Some(page) = pages.iter().find(|p| p.url == hit.url) else {
@@ -78,13 +99,18 @@ pub fn expansion_terms(
         };
         let text = format!("{} {} {}", page.title, page.h1, page.body);
         for term in ranker.analyze(&text, lang) {
-            if is_stop_word(&term) {
+            // 停用词按**词面**判 —— 与 query 那边同一个规矩。
+            // 判词干会漏掉一种情况："being" 的词干是 "be"（在停用词表里），
+            // 于是页面上的 "being" 被当成停用词扔了，而 query 里的 "being" 留着 ——
+            // 两边对同一个词的说法不一样。
+            if is_stop_word(&term.surface) {
                 continue;
             }
-            if query_terms.iter().any(|t| t == &term) {
+            if query_terms.iter().any(|t| t == &term.stem) {
                 continue;
             }
-            *pr_counts.entry(term).or_insert(0) += 1;
+            surfaces.entry(term.stem.clone()).or_insert(term.surface);
+            *pr_counts.entry(term.stem).or_insert(0) += 1;
         }
     }
 
@@ -106,7 +132,10 @@ pub fn expansion_terms(
     scored
         .into_iter()
         .take(EXPANSION_TERMS)
-        .map(|(term, _)| term)
+        .map(|(stem, _)| Expansion {
+            surface: surfaces.get(&stem).cloned().unwrap_or_else(|| stem.clone()),
+            stem,
+        })
         .collect()
 }
 

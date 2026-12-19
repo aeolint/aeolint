@@ -11,6 +11,7 @@ use tantivy::{Index, IndexReader, TantivyDocument};
 
 use super::config::LexicalConfig;
 use super::schema::{LexicalSchema, TextKind};
+use super::tokenizers::Analyzed;
 
 use super::query::{build_query, build_query_with_expansion, parse_query, ParsedQuery};
 
@@ -35,6 +36,19 @@ pub struct Hit {
     ///
     /// 与 `missing_terms` 是两回事：这些词确实出现了，弱不是缺。
     pub weak_terms: Vec<String>,
+}
+
+/// 一段文档文本的两种看法。
+///
+/// **词干集合**是分词 + 词干化之后的全部词：页面上写 "timeouts"、
+/// 用户查 "timeout"，靠它对上。
+/// **原文**留着是为了那个粗判断：「读者在这页上能不能直接看到这个词」。
+/// 两者取并集 —— 词干集合负责变形，原文负责字面。
+struct Haystack {
+    /// 分词 + 词干化之后的词干集合。
+    stems: std::collections::HashSet<String>,
+    /// 原文（小写）。
+    text: String,
 }
 
 /// 检索器：持有 index、schema 与各语言的 analyzer。
@@ -86,7 +100,8 @@ impl Ranker {
             .get(fields.family.name())
             .expect("tokenizer 未注册，建索引时必然已注册");
 
-        let parsed = parse_query(raw_query, &mut analyzer);
+        // 这条链有没有做过词干化 —— 决定报告里给用户看的是不是他自己写的那一串
+        let parsed = parse_query(raw_query, &mut analyzer, fields.family.stems());
 
         let boost_list = [
             self.config.boosts.title,
@@ -117,45 +132,49 @@ impl Ranker {
             let (matched, missing, weak) = self.match_terms(&parsed, fields, &doc)?;
 
             for t in &matched {
-                if !global_matched.contains(t) {
-                    global_matched.push(t.clone());
+                if !global_matched.contains(&t.stem) {
+                    global_matched.push(t.stem.clone());
                 }
             }
             for t in &weak {
-                if !global_body_only.contains(t) {
-                    global_body_only.push(t.clone());
+                if !global_body_only.contains(&t.stem) {
+                    global_body_only.push(t.stem.clone());
                 }
             }
             // 强词 = 命中但不在弱词里
             for t in &matched {
-                if !weak.contains(t) && !global_strong.contains(t) {
-                    global_strong.push(t.clone());
+                if !weak.iter().any(|w| w.stem == t.stem) && !global_strong.contains(&t.stem) {
+                    global_strong.push(t.stem.clone());
                 }
             }
 
             hits.push(Hit {
                 url,
                 score,
-                matched_terms: matched,
-                missing_terms: missing,
-                weak_terms: weak,
+                matched_terms: matched.into_iter().map(|t| t.surface).collect(),
+                missing_terms: missing.into_iter().map(|t| t.surface).collect(),
+                weak_terms: weak.into_iter().map(|t| t.surface).collect(),
             });
             let _ = rank;
         }
 
         // 候选集里都没出现的词 = 全局缺失词
+        //
+        // 这里比的是**词干**，报出去的是**词面** ——
+        // 用户写 "timeouts"，缺了就是缺 "timeouts"，不是缺 "timeout"。
         let all_terms = all_query_terms(&parsed);
         let missing_global: Vec<String> = all_terms
             .iter()
-            .filter(|t| !global_matched.contains(t))
-            .cloned()
+            .filter(|t| !global_matched.contains(&t.stem))
+            .map(|t| t.surface.clone())
             .collect();
 
         // 全局弱词：候选集里没有任何一篇文档把它放进标题/小标题。
         // 只要有一篇放了，它就不是弱词 —— 词的位置是这一批文档的性质，不是个别文档的。
         let weak_global: Vec<String> = all_terms
-            .into_iter()
-            .filter(|t| global_body_only.contains(t) && !global_strong.contains(t))
+            .iter()
+            .filter(|t| global_body_only.contains(&t.stem) && !global_strong.contains(&t.stem))
+            .map(|t| t.surface.clone())
             .collect();
 
         Ok(QueryResult {
@@ -174,7 +193,7 @@ impl Ranker {
         &self,
         raw_query: &str,
         lang: &str,
-        expansion: &[String],
+        expansion: &[super::expand::Expansion],
         expansion_weight: f32,
     ) -> tantivy::Result<QueryResult> {
         let lang = super::config::normalize_lang(lang);
@@ -186,7 +205,7 @@ impl Ranker {
             .tokenizers()
             .get(fields.family.name())
             .expect("tokenizer 未注册，建索引时必然已注册");
-        let parsed = parse_query(raw_query, &mut analyzer);
+        let parsed = parse_query(raw_query, &mut analyzer, fields.family.stems());
         let boost_list = [
             self.config.boosts.title,
             self.config.boosts.h1,
@@ -194,11 +213,13 @@ impl Ranker {
             self.config.boosts.body,
         ];
         let field_list = fields.all();
+        // 扩展词用**词干**去查 —— 索引里存的是词干
+        let expansion_stems: Vec<String> = expansion.iter().map(|e| e.stem.clone()).collect();
         let query: Box<dyn Query> = build_query_with_expansion(
             &parsed,
             &field_list,
             &boost_list,
-            expansion,
+            &expansion_stems,
             expansion_weight,
         );
         let searcher = self.reader.searcher();
@@ -213,26 +234,26 @@ impl Ranker {
             let url = super::schema::url_of(&doc, self.hs.url);
             let (matched, missing, weak) = self.match_terms(&parsed, fields, &doc)?;
             for t in &matched {
-                if !global_matched.contains(t) {
-                    global_matched.push(t.clone());
+                if !global_matched.contains(&t.stem) {
+                    global_matched.push(t.stem.clone());
                 }
             }
             for t in &weak {
-                if !global_body_only.contains(t) {
-                    global_body_only.push(t.clone());
+                if !global_body_only.contains(&t.stem) {
+                    global_body_only.push(t.stem.clone());
                 }
             }
             for t in &matched {
-                if !weak.contains(t) && !global_strong.contains(t) {
-                    global_strong.push(t.clone());
+                if !weak.iter().any(|w| w.stem == t.stem) && !global_strong.contains(&t.stem) {
+                    global_strong.push(t.stem.clone());
                 }
             }
             hits.push(Hit {
                 url,
                 score,
-                matched_terms: matched,
-                missing_terms: missing,
-                weak_terms: weak,
+                matched_terms: matched.into_iter().map(|t| t.surface).collect(),
+                missing_terms: missing.into_iter().map(|t| t.surface).collect(),
+                weak_terms: weak.into_iter().map(|t| t.surface).collect(),
             });
             let _ = rank;
         }
@@ -240,12 +261,13 @@ impl Ranker {
         let all_terms = all_query_terms(&parsed);
         let missing_global: Vec<String> = all_terms
             .iter()
-            .filter(|t| !global_matched.contains(t))
-            .cloned()
+            .filter(|t| !global_matched.contains(&t.stem))
+            .map(|t| t.surface.clone())
             .collect();
         let weak_global: Vec<String> = all_terms
-            .into_iter()
-            .filter(|t| global_body_only.contains(t) && !global_strong.contains(t))
+            .iter()
+            .filter(|t| global_body_only.contains(&t.stem) && !global_strong.contains(&t.stem))
+            .map(|t| t.surface.clone())
             .collect();
 
         Ok(QueryResult {
@@ -256,12 +278,15 @@ impl Ranker {
         })
     }
 
-    /// 用某个语言的分词器切一段文本，返回 term 列表。
+    /// 用某个语言的分词器切一段文本，返回（词干，词面）成对的列表。
     ///
     /// 为什么对外暴露：蚕食检测要比较「两篇标题的词集重合度」，
     /// 它必须与索引、查询用同一套分词 —— 否则中文标题被切成另一种粒度，
     /// 「同一批词」这件事就判错了。
-    pub fn analyze(&self, text: &str, lang: &str) -> Vec<String> {
+    ///
+    /// **词干与词面都留着**：词干拿去跟索引里的 term 对（索引里存的是词干），
+    /// 词面拿去写报告（用户看见的应该是他自己写的那一串）。
+    pub fn analyze(&self, text: &str, lang: &str) -> Vec<Analyzed> {
         let lang = super::config::normalize_lang(lang);
         let family = match self.hs.fields_for(&lang) {
             Some(f) => f.family,
@@ -273,7 +298,7 @@ impl Ranker {
             .tokenizers()
             .get(family.name())
             .expect("tokenizer 未注册，建索引时必然已注册");
-        super::tokenize_terms(&mut analyzer, text)
+        super::tokenizers::analyze(&mut analyzer, text, family.stems())
     }
 
     /// 判断一篇文档命中了哪些词、缺哪些词、哪些词只是弱命中。
@@ -281,6 +306,10 @@ impl Ranker {
     /// 直接看文档的 stored 文本里有没有这个词，而不是再跑一次检索 ——
     /// 报告里的「命中」必须与「读者在页面上看得见这个词」一致，
     /// 而 BM25 分数只说明排序，不说明字面是否出现。
+    ///
+    /// **比对用词干**：页面上写 "timeouts"、用户查 "timeout"，
+    /// 这是同一件事，报告不能反过来叫用户去补一个他已经写了的词。
+    /// 报告出去的是**词面** —— 用户自己写的那一串。
     ///
     /// 为什么还要分强弱：字段权重不同（title ×3 / h1 ×2 / h2 ×1.5 / body ×1），
     /// 「词在标题」与「词只在正文」对能不能被检索到不是一回事。
@@ -291,13 +320,13 @@ impl Ranker {
         parsed: &ParsedQuery,
         fields: &super::schema::LangFields,
         doc: &TantivyDocument,
-    ) -> tantivy::Result<(Vec<String>, Vec<String>, Vec<String>)> {
+    ) -> tantivy::Result<(Vec<Analyzed>, Vec<Analyzed>, Vec<Analyzed>)> {
         let mut all_terms = all_query_terms(parsed);
 
         // 短语里的词也算 query 的词
         for phrase in &parsed.phrases {
             for t in phrase {
-                if !all_terms.contains(t) {
+                if !all_terms.iter().any(|e| e.stem == t.stem) {
                     all_terms.push(t.clone());
                 }
             }
@@ -314,9 +343,9 @@ impl Ranker {
         let mut missing = Vec::new();
         let mut weak = Vec::new();
         for t in &all_terms {
-            if strong.contains(t.as_str()) {
+            if strong.has(&t.stem, &t.surface) {
                 matched.push(t.clone());
-            } else if body.contains(t.as_str()) {
+            } else if body.has(&t.stem, &t.surface) {
                 // 只在正文里：算命中，但强度弱，单独标出来
                 matched.push(t.clone());
                 weak.push(t.clone());
@@ -327,23 +356,53 @@ impl Ranker {
         Ok((matched, missing, weak))
     }
 
-    /// 把文档的若干文本字段拼成一段小写文本。
+    /// 把文档的若干文本字段收成一段「词干集合 + 原文」。
     fn haystack(
         &self,
         fields: &super::schema::LangFields,
         doc: &TantivyDocument,
         kinds: &[TextKind],
-    ) -> String {
+    ) -> Haystack {
+        let mut analyzer = self
+            .index
+            .tokenizers()
+            .get(fields.family.name())
+            .expect("tokenizer 未注册，建索引时必然已注册");
+
+        let mut stems = std::collections::HashSet::new();
         let mut parts = Vec::new();
         for kind in kinds {
             let field: Field = fields.get(*kind);
             if let Some(v) = doc.get_first(field) {
                 if let Some(s) = v.as_str() {
                     parts.push(s.to_ascii_lowercase());
+                    // 词干集合：与索引里存的是同一套切法（同一套分词器 + 同一套词干化），
+                    // 所以「这个词在不在」这件事与检索结果是一致的。
+                    for w in super::tokenizers::analyze(&mut analyzer, s, fields.family.stems()) {
+                        stems.insert(w.stem);
+                    }
                 }
             }
         }
-        parts.join(" ")
+        Haystack {
+            stems,
+            text: parts.join(" "),
+        }
+    }
+}
+
+impl Haystack {
+    /// 这个词在这段文本里出现过吗？
+    ///
+    /// 两条路取并集：
+    /// - **词干在集合里**：页面上写 "timeouts"、用户查 "timeout"，算出现过。
+    /// - **原文里有这个词面**：字面上就写着。
+    ///
+    /// 为什么两条都要：词干那一条管变形（"retry" 与 "retries"），
+    /// 原文那一条管**切词粒度对不上的情况** ——
+    /// 中文「数据库」被切成「数据」「库」时，按词查不到，按原文查得到。
+    fn has(&self, stem: &str, surface: &str) -> bool {
+        self.stems.contains(stem) || self.text.contains(surface)
     }
 }
 
@@ -351,15 +410,15 @@ impl Ranker {
 ///
 /// 短语里的词也要算：否则一条纯短语 query 缺失时，报告里会显示
 /// 「无缺失词」却 top10 为空 —— 自相矛盾，读者会以为是自己看错了。
-fn all_query_terms(parsed: &ParsedQuery) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+fn all_query_terms(parsed: &ParsedQuery) -> Vec<Analyzed> {
+    let mut out: Vec<Analyzed> = Vec::new();
     for t in parsed
         .terms
         .iter()
         .chain(parsed.required.iter())
         .chain(parsed.phrases.iter().flatten())
     {
-        if !out.contains(t) {
+        if !out.iter().any(|e| e.stem == t.stem) {
             out.push(t.clone());
         }
     }

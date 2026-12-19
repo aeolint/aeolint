@@ -6,6 +6,9 @@
 //!
 //! 网络那层不进这些测试：抓取有自己的 SSRF 护栏（127.0.0.1 不抓），
 //! 而词面层要的是**页面**，不是页面怎么来的。
+//!
+//! **英文那几条不要词典**：拉丁字母那条链是 simple + 词干化，
+//! 跟 lindera 无关，所以词典没装也照样跑。
 
 use aeolint::lexical::builder::SourceDoc;
 use aeolint::lexical::extract::Structure;
@@ -21,6 +24,22 @@ fn page(url: &str, title: &str, h1: &str, body: &str) -> SourceDoc {
     SourceDoc {
         url: url.to_string(),
         lang: "zh".to_string(),
+        title: title.to_string(),
+        h1: h1.to_string(),
+        h2: String::new(),
+        body: body.to_string(),
+        structure: Structure::default(),
+    }
+}
+
+/// 一页英文文档。
+///
+/// 为什么单独一个：拉丁字母那条链带英文词干化，
+/// 中文那条链不带 —— 两条链的行为必须分别验。
+fn en_page(url: &str, title: &str, h1: &str, body: &str) -> SourceDoc {
+    SourceDoc {
+        url: url.to_string(),
+        lang: "en".to_string(),
         title: title.to_string(),
         h1: h1.to_string(),
         h2: String::new(),
@@ -153,4 +172,263 @@ fn the_expansion_only_moves_pages_it_does_not_change_the_verdict() {
             q.terms
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// 英文词干化
+//
+// 这一组验的是同一件事的两面：**匹配按词干**，**报告按词面**。
+//
+// 少了词干化，页面上写 "timeouts"、用户查 "timeout"，两边对不上 ——
+// 报告会说「站内没有这篇」，而其实有；或者更糟，
+// 说「缺 timeout」，而那个词用户自己早就写在页面上了。
+// ---------------------------------------------------------------------------
+
+/// 一个讲重试的英文站。
+///
+/// 页面写的是 "timeouts"（复数）与 "retry"（单数）——
+/// 报告里出现的必须是用户写的那一串，不是内部的词干。
+///
+/// 注意标题里用的是单数 "retry"：要是标题也写成 "retries"，
+/// 那条查 "retries" 的用例就撞对了字面，验不到词干化。
+fn english_site() -> Vec<SourceDoc> {
+    vec![en_page(
+        "https://example.com/en/retry",
+        "Handling a retry",
+        "Handling a retry",
+        "The request timed out after 30s. We handle timeouts by scheduling a retry. \
+         Every retry is idempotent.",
+    )]
+}
+
+#[test]
+fn an_inflected_page_word_still_matches_the_query() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = english_site();
+    let outcome = lexical::run(
+        &pages,
+        &["timeout".to_string()],
+        tmp.path(),
+        &LexicalConfig::default(),
+    )
+    .unwrap();
+
+    let q = &outcome.queries[0];
+    assert!(
+        !q.hits.is_empty(),
+        "页面写的是 timeouts，查询 timeout 应当命中: {q:?}"
+    );
+    assert_eq!(q.status, lexical::QueryStatus::Full);
+    // 命中了，就不该报缺
+    assert!(
+        !q.missing_terms.contains(&"timeout".to_string()),
+        "页面已经写了 timeouts，不该说缺 timeout: {q:?}"
+    );
+    for hit in &q.hits {
+        assert!(
+            !hit.missing.contains(&"timeout".to_string()),
+            "页面已经写了 timeouts，不该说缺 timeout: {hit:?}"
+        );
+    }
+}
+
+#[test]
+fn the_word_a_page_already_wrote_is_not_reported_as_missing() {
+    // 这就是那个「报告在说谎」的场景：
+    // query 两个词，页面只写了其中一个的变形 —— 报告却说另一个也缺。
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = vec![en_page(
+        "https://example.com/en/handling",
+        "Handling retries",
+        "Handling retries",
+        "We handle timeouts by scheduling a retry.",
+    )];
+    let outcome = lexical::run(
+        &pages,
+        &["timeout retry".to_string()],
+        tmp.path(),
+        &LexicalConfig::default(),
+    )
+    .unwrap();
+
+    let q = &outcome.queries[0];
+    assert!(!q.hits.is_empty(), "{q:?}");
+    // 两个词页面都写了（timeouts / retry），一个都不该报缺
+    assert_eq!(q.status, lexical::QueryStatus::Full);
+    assert!(
+        q.missing_terms.is_empty(),
+        "页面写了 timeouts 与 retry，不该报缺: {q:?}"
+    );
+    for hit in &q.hits {
+        assert!(hit.missing.is_empty(), "{hit:?}");
+    }
+}
+
+#[test]
+fn the_missing_word_is_reported_in_the_words_the_user_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = english_site();
+    let outcome = lexical::run(
+        &pages,
+        &["kubernetes".to_string()],
+        tmp.path(),
+        &LexicalConfig::default(),
+    )
+    .unwrap();
+
+    let q = &outcome.queries[0];
+    // 真的没有这个词 → 报缺
+    assert!(
+        q.missing_terms.contains(&"kubernetes".to_string()),
+        "页面没有 kubernetes，该报缺: {q:?}"
+    );
+    // 而且报的是用户写的那一串，不是内部词干
+    assert!(
+        !q.missing_terms.contains(&"kubernet".to_string()),
+        "报告该说用户写的 kubernetes，而不是内部词干: {q:?}"
+    );
+}
+
+#[test]
+fn a_query_written_in_the_plural_matches_a_page_written_in_the_singular() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = english_site();
+    // 页面写的是单数 "retry"，查询写的是复数 "retries" —— 同一件事
+    let outcome = lexical::run(
+        &pages,
+        &["retries".to_string()],
+        tmp.path(),
+        &LexicalConfig::default(),
+    )
+    .unwrap();
+
+    let q = &outcome.queries[0];
+    assert!(
+        !q.hits.is_empty(),
+        "页面写了 retry，查询 retries 该命中: {q:?}"
+    );
+    assert_eq!(q.status, lexical::QueryStatus::Full);
+    assert!(
+        !q.missing_terms.contains(&"retries".to_string()),
+        "页面写了 retry，不该说缺 retries: {q:?}"
+    );
+    for hit in &q.hits {
+        assert!(
+            !hit.missing.contains(&"retries".to_string()),
+            "页面写了 retry，不该说缺 retries: {hit:?}"
+        );
+    }
+}
+
+#[test]
+fn a_query_written_in_the_singular_matches_a_page_written_in_the_plural() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = english_site();
+    // 反过来：页面写的是复数 "timeouts"，查询写的是单数 "timeout"
+    let outcome = lexical::run(
+        &pages,
+        &["timeout".to_string()],
+        tmp.path(),
+        &LexicalConfig::default(),
+    )
+    .unwrap();
+
+    let q = &outcome.queries[0];
+    assert!(!q.hits.is_empty(), "{q:?}");
+    assert_eq!(q.status, lexical::QueryStatus::Full);
+}
+
+#[test]
+fn the_report_keeps_the_words_the_user_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = english_site();
+    let outcome = lexical::run(
+        &pages,
+        &["timeouts kubernetes".to_string()],
+        tmp.path(),
+        &LexicalConfig::default(),
+    )
+    .unwrap();
+
+    let q = &outcome.queries[0];
+    // 判定用的词：用户写的那一串
+    assert_eq!(
+        q.terms,
+        vec!["timeouts".to_string(), "kubernetes".to_string()]
+    );
+    // 缺的词：也是用户写的那一串
+    assert_eq!(q.missing_terms, vec!["kubernetes".to_string()]);
+    for hit in &q.hits {
+        assert!(
+            hit.missing.contains(&"kubernetes".to_string()),
+            "缺的那一串该是用户写的写法: {hit:?}"
+        );
+        assert!(
+            !hit.missing.contains(&"kubernet".to_string()),
+            "不该把内部词干报给用户: {hit:?}"
+        );
+    }
+}
+
+#[test]
+fn a_page_that_covers_the_query_modulo_inflection_does_not_fire_the_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = english_site();
+    let outcome = lexical::run(
+        &pages,
+        &["timeout".to_string()],
+        tmp.path(),
+        &LexicalConfig::default(),
+    )
+    .unwrap();
+
+    // 页面写了 timeouts，这条 query 是覆盖了的 —— 不该报「站内没有覆盖」
+    let findings = lexical::rules::run(&outcome);
+    let uncovered: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule_id == "lexical/query-uncovered")
+        .collect();
+    assert!(
+        uncovered.is_empty(),
+        "页面写了 timeouts，不该报 query-uncovered: {uncovered:?}"
+    );
+}
+
+#[test]
+fn a_page_that_really_does_not_cover_the_query_still_fires_the_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = english_site();
+    // 两个词：页面命中其中一个（BM25 是 OR 语义），另一个真的没有 ——
+    // 这正是「命中了，但每一篇都缺词」那种情形，规则才该报。
+    let outcome = lexical::run(
+        &pages,
+        &["retry kubernetes".to_string()],
+        tmp.path(),
+        &LexicalConfig::default(),
+    )
+    .unwrap();
+
+    let findings = lexical::rules::run(&outcome);
+    let uncovered: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule_id == "lexical/query-uncovered")
+        .collect();
+    assert!(
+        !uncovered.is_empty(),
+        "站内确实没有 kubernetes，该报 query-uncovered: {findings:?}"
+    );
+    // 报出来的名字是用户写的那一串
+    assert!(
+        uncovered[0].message.contains("missing: kubernetes"),
+        "该说用户写的 kubernetes: {}",
+        uncovered[0].message
+    );
+    // 而不是内部那个词干（"kubernet" 是 "kubernetes" 的前缀，
+    // 所以只能按「缺的是哪一串」来看，不能按子串看）
+    assert!(
+        !uncovered[0].message.contains("missing: kubernet,")
+            && !uncovered[0].message.contains("missing: kubernet."),
+        "不该把内部词干报给用户: {}",
+        uncovered[0].message
+    );
 }
