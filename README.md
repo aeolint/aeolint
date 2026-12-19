@@ -135,6 +135,21 @@ The index is built **once** and shared: the query results and the coverage
 rules read the same index. `--index-dir` keeps it on disk so a later run can
 reuse it.
 
+#### In-site co-occurrence
+
+The query is also expanded with the words **this site** uses around the pages
+it already matched (RM3, pseudo-relevance feedback): the top pages are read
+for terms that recur in them but are rare across the site, and those terms are
+searched again at a lower weight. The report names them.
+
+This is **association, not meaning** — "重置" and "恢复" are related because
+this site's text puts them together. It is also **site-local**: the same
+query expands differently on a different site, and a five-page site has too
+little text to say anything.
+
+The expansion moves pages in the ranking. It does **not** change the verdict:
+"this page is missing *timeout*" is still judged on the words you typed.
+
 This layer measures **lexical** reachability only — BM25 over the page text.
 It does not model ranking, semantics or anything a real engine does with the
 signal. It answers one question: *under plain word matching, can this site be

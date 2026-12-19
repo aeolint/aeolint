@@ -25,6 +25,7 @@ dependencies = [
  "sha2 0.10.9",
  "tantivy",
  "tar",
+ "tempfile",
  "toml",
  "ureq 2.12.1",
 ]

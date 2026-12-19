@@ -12,7 +12,7 @@ use tantivy::{Index, IndexReader, TantivyDocument};
 use super::config::LexicalConfig;
 use super::schema::{LexicalSchema, TextKind};
 
-use super::query::{build_query, parse_query, ParsedQuery};
+use super::query::{build_query, build_query_with_expansion, parse_query, ParsedQuery};
 
 /// 一条 query 的命中结果。
 pub struct QueryResult {
@@ -153,6 +153,96 @@ impl Ranker {
 
         // 全局弱词：候选集里没有任何一篇文档把它放进标题/小标题。
         // 只要有一篇放了，它就不是弱词 —— 词的位置是这一批文档的性质，不是个别文档的。
+        let weak_global: Vec<String> = all_terms
+            .into_iter()
+            .filter(|t| global_body_only.contains(t) && !global_strong.contains(t))
+            .collect();
+
+        Ok(QueryResult {
+            parsed,
+            hits,
+            missing_global,
+            weak_global,
+        })
+    }
+
+    /// 带扩展词再查一遍（站内共现）。
+    ///
+    /// 扩展词是**should**：原词仍是 must。这样只命中扩展词的页面进不来 ——
+    /// 扩展的作用是把候选捞上来，不是替原词做决定。
+    pub fn search_expanded(
+        &self,
+        raw_query: &str,
+        lang: &str,
+        expansion: &[String],
+        expansion_weight: f32,
+    ) -> tantivy::Result<QueryResult> {
+        let lang = super::config::normalize_lang(lang);
+        let Some(fields) = self.hs.fields_for(&lang) else {
+            return self.search(raw_query, &lang);
+        };
+        let mut analyzer = self
+            .index
+            .tokenizers()
+            .get(fields.family.name())
+            .expect("tokenizer 未注册，建索引时必然已注册");
+        let parsed = parse_query(raw_query, &mut analyzer);
+        let boost_list = [
+            self.config.boosts.title,
+            self.config.boosts.h1,
+            self.config.boosts.h2,
+            self.config.boosts.body,
+        ];
+        let field_list = fields.all();
+        let query: Box<dyn Query> = build_query_with_expansion(
+            &parsed,
+            &field_list,
+            &boost_list,
+            expansion,
+            expansion_weight,
+        );
+        let searcher = self.reader.searcher();
+        let top = searcher.search(&query, &TopDocs::with_limit(self.config.top_k).order_by_score())?;
+
+        let mut hits = Vec::new();
+        let mut global_matched: Vec<String> = Vec::new();
+        let mut global_body_only: Vec<String> = Vec::new();
+        let mut global_strong: Vec<String> = Vec::new();
+        for (rank, (score, doc_address)) in top.into_iter().enumerate() {
+            let doc: TantivyDocument = searcher.doc(doc_address)?;
+            let url = super::schema::url_of(&doc, self.hs.url);
+            let (matched, missing, weak) = self.match_terms(&parsed, fields, &doc)?;
+            for t in &matched {
+                if !global_matched.contains(t) {
+                    global_matched.push(t.clone());
+                }
+            }
+            for t in &weak {
+                if !global_body_only.contains(t) {
+                    global_body_only.push(t.clone());
+                }
+            }
+            for t in &matched {
+                if !weak.contains(t) && !global_strong.contains(t) {
+                    global_strong.push(t.clone());
+                }
+            }
+            hits.push(Hit {
+                url,
+                score,
+                matched_terms: matched,
+                missing_terms: missing,
+                weak_terms: weak,
+            });
+            let _ = rank;
+        }
+
+        let all_terms = all_query_terms(&parsed);
+        let missing_global: Vec<String> = all_terms
+            .iter()
+            .filter(|t| !global_matched.contains(t))
+            .cloned()
+            .collect();
         let weak_global: Vec<String> = all_terms
             .into_iter()
             .filter(|t| global_body_only.contains(t) && !global_strong.contains(t))

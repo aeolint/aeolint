@@ -14,6 +14,7 @@ pub mod builder;
 pub mod config;
 pub mod contest;
 pub mod download;
+pub mod expand;
 pub mod extract;
 pub mod query;
 pub mod ranker;
@@ -84,6 +85,9 @@ pub struct QueryOutcome {
     pub missing_terms: Vec<String>,
     /// 命中了但只在正文里出现的词。
     pub weak_terms: Vec<String>,
+    /// 站内共现挑出来的扩展词 —— 只参与排序，不参与判定。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expansion: Vec<String>,
     /// 有没有多篇咬得紧。
     pub contested: bool,
     /// 咬得紧的那些页面。
@@ -120,9 +124,28 @@ pub fn run(
     // 于是每一条 query 都 miss —— 报告会说「站内没有这篇」，而其实有。
     let lang = dominant_lang(pages, config);
 
+    // 全站词频：用来把「伪相关集里常见」与「站内到处都常见」分开。
+    let global = expand::global_counts(&ranker, pages, &lang);
+
     let mut outcomes = Vec::with_capacity(queries.len());
     for q in queries {
-        let result = ranker.search(q, &lang)?;
+        // 第一遍：原词
+        let first = ranker.search(q, &lang)?;
+
+        // 站内共现：从伪相关集里挑扩展词，再查一遍
+        let expansion = expand::expansion_terms(
+            &ranker,
+            &first.hits,
+            pages,
+            &lang,
+            &all_query_terms(&first.parsed),
+            &global,
+        );
+        let result = if expansion.is_empty() {
+            first
+        } else {
+            ranker.search_expanded(q, &lang, &expansion, expand::EXPANSION_WEIGHT)?
+        };
         let status = if result.hits.is_empty() {
             QueryStatus::Miss
         } else if result.missing_global.is_empty() {
@@ -159,6 +182,7 @@ pub fn run(
             hits,
             missing_terms: result.missing_global.clone(),
             weak_terms: result.weak_global.clone(),
+            expansion,
             contested: contenders.len() >= 2,
             contenders,
         });
@@ -169,6 +193,22 @@ pub fn run(
         queries: outcomes,
         lang,
     })
+}
+
+/// query 里所有参与判定的词（普通词 + 强制词 + 短语里的词）。
+fn all_query_terms(parsed: &query::ParsedQuery) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in parsed
+        .terms
+        .iter()
+        .chain(parsed.required.iter())
+        .chain(parsed.phrases.iter().flatten())
+    {
+        if !out.contains(t) {
+            out.push(t.clone());
+        }
+    }
+    out
 }
 
 /// 站里最常见的语言。

@@ -114,7 +114,7 @@ const STOP_WORDS: &[&str] = &[
     "this", "to", "was", "will", "with",
 ];
 
-fn is_stop_word(t: &str) -> bool {
+pub fn is_stop_word(t: &str) -> bool {
     STOP_WORDS.contains(&t.to_ascii_lowercase().as_str())
 }
 
@@ -255,6 +255,42 @@ pub fn build_query(
     }
 
     Box::new(BooleanQuery::new(must))
+}
+
+/// 带扩展词的查询：原词照旧是 must，扩展词是 should（降权）。
+///
+/// 为什么这么分层：扩展词的作用是**把候选捞上来**，不是**取代原词**。
+/// 放进 must 会让「只命中扩展词」的页面也进结果 —— 那是另一回事（语义搜索）。
+pub fn build_query_with_expansion(
+    parsed: &ParsedQuery,
+    fields: &[Field],
+    boosts: &[f32],
+    expansion: &[String],
+    expansion_weight: f32,
+) -> Box<dyn Query> {
+    let base = build_query(parsed, fields, boosts);
+    if expansion.is_empty() {
+        return base;
+    }
+    let mut per_field: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+    for (field, boost) in fields.iter().zip(boosts.iter()) {
+        for term in expansion {
+            per_field.push((
+                Occur::Should,
+                Box::new(tantivy::query::BoostQuery::new(
+                    Box::new(TermQuery::new(
+                        Term::from_field_text(*field, term),
+                        tantivy::schema::IndexRecordOption::WithFreqs,
+                    )),
+                    *boost * expansion_weight,
+                )),
+            ));
+        }
+    }
+    Box::new(BooleanQuery::new(vec![
+        (Occur::Must, base),
+        (Occur::Should, Box::new(BooleanQuery::new(per_field))),
+    ]))
 }
 
 /// 单个词在所有字段上的 OR 查询，字段各自带 boost。

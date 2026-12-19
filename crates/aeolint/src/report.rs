@@ -243,6 +243,12 @@ fn render_lexical_terminal(lexical: &LexicalInfo) -> String {
     out.push_str(&format!("{}\n", "-".repeat(40)));
     for q in &lexical.queries {
         out.push_str(&format!("  \"{}\"\n", q.query));
+        if !q.expansion.is_empty() {
+            out.push_str(&format!(
+                "      扩展词（站内共现，只影响排序）: {}\n",
+                q.expansion.join(", ")
+            ));
+        }
         if q.hits.is_empty() {
             out.push_str("      no page matched\n\n");
             continue;
@@ -374,6 +380,12 @@ fn render_lexical_markdown(lexical: &LexicalInfo) -> String {
             crate::lexical::QueryStatus::Miss => "not covered",
         };
         out.push_str(&format!("### \"{}\" — {status}\n\n", q.query));
+        if !q.expansion.is_empty() {
+            out.push_str(&format!(
+                "- 扩展词（站内共现，只影响排序）: {}\n",
+                q.expansion.join(", ")
+            ));
+        }
         if q.hits.is_empty() {
             out.push_str("- No page on the site matched.\n\n");
             continue;
