@@ -1,0 +1,42 @@
+{
+  "name": "jieba",
+  "encoding": "UTF-8",
+  "default_word_cost": -32768,
+  "default_left_context_id": 0,
+  "default_right_context_id": 0,
+  "default_field_value": "*",
+  "flexible_csv": true,
+  "skip_invalid_cost_or_id": true,
+  "dictionary_schema": {
+    "fields": [
+      "surface",
+      "left_context_id",
+      "right_context_id",
+      "cost",
+      "part_of_speech",
+      "chartype",
+      "pinyin",
+      "traditional",
+      "simplified",
+      "definition",
+      "char_count",
+      "first_char",
+      "last_char",
+      "freq_band"
+    ]
+  },
+  "model_info": {
+    "connection_matrix_size": "56x56",
+    "feature_count": 584430,
+    "label_count": 584441,
+    "max_left_context_id": 55,
+    "max_right_context_id": 55,
+    "regularization": 0.01,
+    "regularization_type": "l2",
+    "training_iterations": 100,
+    "version": "2.0.0"
+  },
+  "user_dictionary_schema": {
+    "fields": ["surface", "part_of_speech", "pinyin"]
+  }
+}

@@ -23,6 +23,10 @@ use super::config::TokenizerFamily;
 ///
 /// lindera 的分词结果已是小写（词典是大小写敏感的，但日/中/韩本来无大小写），
 /// 再过一遍 LowerCaser 无害。
+///
+/// **词典从哪儿来**：缓存目录优先（`aeolint download --zh` 装的那份），
+/// 没有就回落内嵌那份（编进了二进制的）。两处都没有的那种语言，
+/// 这里就**不注册** —— 注册一个不存在的分词器，只会让后面取它时炸掉。
 pub fn register_tokenizers(index: &Index) -> anyhow::Result<()> {
     let manager = index.tokenizers();
 
@@ -35,30 +39,16 @@ pub fn register_tokenizers(index: &Index) -> anyhow::Result<()> {
             .build(),
     );
 
-    // 中文：jieba（词典内嵌，编译期打进二进制，不联网）
-    manager.register(
-        TokenizerFamily::Chinese.name(),
-        lindera_analyzer("embedded://jieba")?,
-    );
-
-    // 中文备选：cc-cedict。jieba 对网络新词与专有名词切得更细，
-    // 但 cedict 覆盖更广，两者分词粒度不同 —— 所以只提供 CLI 开关切换，不做自动混用。
-    manager.register(
-        TokenizerFamily::ChineseCedict.name(),
-        lindera_analyzer("embedded://cc-cedict")?,
-    );
-
-    // 日文：ipadic
-    manager.register(
-        TokenizerFamily::Japanese.name(),
-        lindera_analyzer("embedded://ipadic")?,
-    );
-
-    // 韩文：ko-dic
-    manager.register(
-        TokenizerFamily::Korean.name(),
-        lindera_analyzer("embedded://ko-dic")?,
-    );
+    // 各门语言：缓存里有就用缓存的，否则内嵌那份
+    for lang in super::store::ALL {
+        let Some(uri) = super::store::uri_for(lang) else {
+            continue;
+        };
+        manager.register(
+            lang.family.name(),
+            lindera_analyzer(&uri)?,
+        );
+    }
 
     Ok(())
 }
@@ -93,7 +83,13 @@ mod tests {
 
     #[test]
     fn chinese_tokenizer_splits_into_words() {
-        let mut a = lindera_analyzer("embedded://jieba").unwrap();
+        // 词典不一定在：默认的构建不带内嵌词典，缓存里也可能没装过。
+        // 没装就跳过 —— 这条验的是「词典能用」，不是「词典一定在」。
+        let Some(uri) = super::super::store::uri_for(&super::super::store::ZH) else {
+            eprintln!("跳过：中文词典既没内嵌也没下载");
+            return;
+        };
+        let mut a = lindera_analyzer(&uri).unwrap();
         let toks = tokenize(&mut a, "网络超时重试机制");
         assert!(toks.len() >= 2, "jieba 至少应切出两个词: {toks:?}");
         assert!(toks.iter().any(|t| t.contains("超时")), "{toks:?}");

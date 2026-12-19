@@ -42,6 +42,28 @@ pub fn build_index(docs: &[SourceDoc], index_dir: &Path, config: &LexicalConfig)
     std::fs::create_dir_all(index_dir)
         .with_context(|| format!("创建索引目录失败: {}", index_dir.display()))?;
 
+    // 只有词典在的页面才进索引。
+    //
+    // 为什么：一门语言没有词典，切不出词 —— 让它进索引，query 永远 miss，
+    // 报告就会说「站内没有这篇」，而其实有。宁可明说「词典没装」。
+    let mut usable: Vec<&SourceDoc> = Vec::new();
+    let mut missing: std::collections::BTreeSet<String> = Default::default();
+    for d in docs {
+        match super::store::dictionary_for(&d.lang) {
+            Some(lang) if super::store::uri_for(lang).is_none() => {
+                missing.insert(d.lang.clone());
+            }
+            _ => usable.push(d),
+        }
+    }
+    if !missing.is_empty() {
+        eprintln!(
+            "aeolint: 这些语言的词典没装，相应的页面不进索引：{} —— 跑 `aeolint download --zh` 装上",
+            missing.into_iter().collect::<Vec<_>>().join(", ")
+        );
+    }
+    let docs: Vec<&SourceDoc> = usable;
+
     // 参与索引的语言集合 = 文档里出现过的语言 ∪ 配置里指定过的语言
     let mut langs: Vec<String> = docs.iter().map(|d| d.lang.clone()).collect();
     langs.sort();
@@ -60,13 +82,13 @@ pub fn build_index(docs: &[SourceDoc], index_dir: &Path, config: &LexicalConfig)
         .with_context(|| format!("创建索引失败: {}", index_dir.display()))?;
 
     register_tokenizers(&index)?;
-    write_docs(&index, &hs, docs)?;
+    write_docs(&index, &hs, &docs)?;
 
     Ok((index, hs))
 }
 
 /// 把文档写进索引。
-fn write_docs(index: &Index, hs: &LexicalSchema, docs: &[SourceDoc]) -> Result<()> {
+fn write_docs(index: &Index, hs: &LexicalSchema, docs: &[&SourceDoc]) -> Result<()> {
     let mut writer: IndexWriter = index
         .writer(50_000_000)
         .context("创建 IndexWriter 失败")?;

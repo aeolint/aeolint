@@ -550,8 +550,23 @@ fn robots_rules(map: &SiteMap) -> Vec<Finding> {
 /// 为什么要分：sitemap 列的是**要被收录的页面**。
 /// 把 llms.txt 放进去是错的，要求它必须放进去也是错的。
 pub(crate) fn looks_like_page(url: &str) -> bool {
-    let path = url.split('?').next().unwrap_or(url);
-    let path = path.split('#').next().unwrap_or(path);
+    let without_query = url.split('?').next().unwrap_or(url);
+    let without_fragment = without_query.split('#').next().unwrap_or(without_query);
+    // 只看**路径** —— 主机名里的点不是扩展名。
+    //
+    // 少了这一步，"https://example.com" 这种没有末尾斜杠的地址会被判成
+    // 「不是页面」（"example.com" 的扩展名是 "com"）—— 首页就悄悄不进
+    // 索引了，报告会说「站内没有这篇」，而其实有。
+    let path = match without_fragment.find("://") {
+        Some(i) => {
+            let rest = &without_fragment[i + 3..];
+            match rest.find('/') {
+                Some(j) => &rest[j..],
+                None => "/",
+            }
+        }
+        None => without_fragment,
+    };
     let last = path.rsplit('/').next().unwrap_or("");
     match last.rsplit_once('.') {
         // 有扩展名：只有 html/htm 算页面
@@ -767,6 +782,21 @@ mod tests {
         p.title = Some("Common HTTP errors: 404, 500 and what they mean".into());
         p.text = "A long article about HTTP error codes. ".repeat(40);
         assert!(!looks_like_error_page(&p));
+    }
+
+    #[test]
+    fn a_url_without_a_trailing_slash_is_still_a_page() {
+        // 主机名里的点不是扩展名 —— 少了这一步，首页会悄悄不进索引
+        assert!(looks_like_page("https://example.com"));
+        assert!(looks_like_page("https://aeolint.github.io"));
+        assert!(looks_like_page("https://example.com/"));
+        assert!(looks_like_page("http://127.0.0.1:8099"));
+        assert!(looks_like_page("https://example.com/a/b"));
+        // 有别的扩展名的不是页面
+        assert!(!looks_like_page("https://example.com/llms.txt"));
+        assert!(!looks_like_page("https://example.com/a.png"));
+        assert!(looks_like_page("https://example.com/a.htm?x=1"));
+        assert!(looks_like_page("https://example.com/a.html"));
     }
 
     #[test]

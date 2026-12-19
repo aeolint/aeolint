@@ -25,7 +25,11 @@ toml = "0.8"
 # 这几个包进不了 wasm（线程 + mmap + 词典体积），所以词面层只在原生 CLI 里。
 tantivy = { version = "0.27", features = ["mmap", "stopwords", "lz4-compression"] }
 lindera = { version = "7.4.2", default-features = false, features = ["mmap", "analysis"] }
-lindera-tantivy = { version = "7.4.2", features = ["embed-jieba", "embed-cc-cedict", "embed-ipadic", "embed-ko-dic"] }
+lindera-tantivy = { version = "7.4.2" }
+# 下载词典要的三样:拉包的 sha256 校验、解 tar.gz。
+sha2 = "0.10"
+tar = "0.4"
+flate2 = "1"
 ego-tree = "0.6"
 
 [profile.release]

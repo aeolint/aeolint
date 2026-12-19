@@ -126,6 +126,28 @@ enum Command {
         #[arg(long)]
         fail_under: Option<u8>,
     },
+    /// Download the dictionaries the lexical layer needs.
+    ///
+    /// 词典是唯一要按语言付钱的东西（中文 28.8 MB、日文 45.3 MB、韩文 81.6 MB），
+    /// 所以「装哪几种」是一个显式的决定 —— 不是编译期顺手带上的。
+    ///
+    /// 装到缓存目录（$XDG_CACHE_HOME/aeolint/dictionaries/<lang>/），
+    /// 运行时从那儿 mmap；要自包含的二进制，用 `--features embed-cjk` 编。
+    #[cfg(feature = "lexical")]
+    Download {
+        /// Download every language we know.
+        #[arg(long, short = 'a', conflicts_with_all = ["zh", "ja", "ko"])]
+        all: bool,
+        /// Chinese (jieba).
+        #[arg(long)]
+        zh: bool,
+        /// Japanese (ipadic).
+        #[arg(long)]
+        ja: bool,
+        /// Korean (ko-dic).
+        #[arg(long)]
+        ko: bool,
+    },
     /// Write a starter aeolint.config.json into the current directory.
     Init {
         /// Overwrite an existing config file.
@@ -351,6 +373,37 @@ fn main() -> Result<()> {
                 if report.score < min {
                     std::process::exit(1);
                 }
+            }
+        }
+        #[cfg(feature = "lexical")]
+        Command::Download { all, zh, ja, ko } => {
+            use aeolint::lexical::store::{self, Lang};
+
+            let mut langs: Vec<&Lang> = Vec::new();
+            if all {
+                langs.extend(store::DOWNLOADABLE);
+            }
+            if zh {
+                langs.push(&store::ZH);
+            }
+            if ja {
+                langs.push(&store::JA);
+            }
+            if ko {
+                langs.push(&store::KO);
+            }
+            if langs.is_empty() {
+                anyhow::bail!("要下哪几种？`--all`，或者 `--zh --ja --ko`");
+            }
+            for lang in langs {
+                let dir = store::dir_for(lang);
+                if store::is_complete(&dir) {
+                    println!("{}: 已经有了（{}）", lang.code, dir.display());
+                    continue;
+                }
+                println!("{}: 下载中 —— {}", lang.code, lang.url);
+                let installed = aeolint::lexical::download::install(lang)?;
+                println!("{}: 装好了（{}）", lang.code, installed.display());
             }
         }
         Command::Init { force } => {

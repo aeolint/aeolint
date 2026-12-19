@@ -13,11 +13,13 @@
 pub mod builder;
 pub mod config;
 pub mod contest;
+pub mod download;
 pub mod extract;
 pub mod query;
 pub mod ranker;
 pub mod rules;
 pub mod schema;
+pub mod store;
 pub mod tokenizers;
 
 use anyhow::Result;

@@ -16,7 +16,14 @@ homepage.workspace = true
 # 词面层（BM25 索引 + 覆盖面规则）。默认开着 —— 原生 CLI 要它。
 # wasm 构建要关掉它：词典、线程与 mmap 都进不去 wasm。
 default = ["lexical"]
-lexical = ["dep:tantivy", "dep:lindera", "dep:lindera-tantivy", "dep:ego-tree"]
+lexical = ["dep:tantivy", "dep:lindera", "dep:lindera-tantivy", "dep:ego-tree", "dep:sha2", "dep:tar", "dep:flate2"]
+# 内嵌词典：自包含二进制（不下载），代价是体积 —— 208 MB vs 7.8 MB。
+# 默认不内嵌：词典按语言现下现用（aeolint download --zh --ja --ko）。
+embed-jieba = ["lindera-tantivy/embed-jieba"]
+embed-cc-cedict = ["lindera-tantivy/embed-cc-cedict"]
+embed-ipadic = ["lindera-tantivy/embed-ipadic"]
+embed-ko-dic = ["lindera-tantivy/embed-ko-dic"]
+embed-cjk = ["embed-jieba", "embed-cc-cedict", "embed-ipadic", "embed-ko-dic"]
 
 [dependencies]
 anyhow.workspace = true
@@ -31,6 +38,9 @@ tantivy = { workspace = true, optional = true }
 lindera = { workspace = true, optional = true }
 lindera-tantivy = { workspace = true, optional = true }
 ego-tree = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tar = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
